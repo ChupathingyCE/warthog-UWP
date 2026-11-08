@@ -24,7 +24,7 @@ Push-Location $source
 $previousHaloVersion = $env:HALO_VERSION
 $env:HALO_VERSION = (Get-Content -LiteralPath (Join-Path $source 'VERSION') -Raw).Trim()
 try {
-    & py -3 configure.py --release --pgo=off
+    & py -3 configure.py --release --pgo=off --without-bgfx
     if ($LASTEXITCODE) { throw 'Guest configuration failed.' }
     & ninja uwp_guest
     if ($LASTEXITCODE) { throw 'Guest build failed.' }

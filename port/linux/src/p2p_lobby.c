@@ -13,12 +13,14 @@ false details:
 
 	"HL", format 1, the lobby version (2: HALO_PORT_NETWORK_VERSION; browsers
 	hide others), flags (open, under way, teams, closed, password,
-	dedicated), sequence (4: newest wins), Unix time (4), the Ed25519 key
+	dedicated as OpenCE's 39 says it, dedicated), sequence (4: newest wins), Unix time (4), the Ed25519 key
 	(32), the invite's token (16; a password's game's sealed with the
 	password's key, 56: p2p_seal_token; a tombstone's zero), players, most
 	players, the gametype's engine (1 each), the game's name,
 	map and gametype (a length byte, then up to 32, 32 and 24 characters of
-	printable ASCII), a stamp (8, reserved: zero), and the signature (64) of
+	printable ASCII), a stamp (8: its first byte the game's kind, version 37,
+	0 from our hosts, which play none of OpenCE's game types; the rest
+	reserved, zero), and the signature (64) of
 	"hceu-lobby-1" and all before it.
 
 Each host has a slot, hceu/3/lobby/s/<its key's hash in hex>: its listing,
@@ -52,7 +54,15 @@ going private does.
 
 Checking signatures takes work, and anyone can send listings: at most
 VERIFY_BUDGET milliseconds of it each pass of the p2p thread, from a queue
-of MAXIMUM_QUEUED; the rest is dropped (hosts publish again).
+of MAXIMUM_QUEUED; the rest is dropped (hosts publish again). A listing's
+header is read as it is heard, before it is queued (listing_current): one
+whose time is out of its window never takes a place in the queue, and when
+the queue is full one this build joins takes the place of one it does not.
+A broker sends every slot it keeps at once when a browser subscribes, most
+of them games long gone or of other versions, and without this they filled
+the queue and pushed out live games until their hosts published again. The
+header is not checked yet, so a forged one keeps out only its own listing;
+the signature is still checked before a game is shown.
 */
 
 #include "platform.h"
@@ -60,6 +70,7 @@ of MAXIMUM_QUEUED; the rest is dropped (hosts publish again).
 #include "port_config.h"
 #include "p2p_internal.h"
 #include "halo_port_limits.h"
+#include "delta_compat.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -76,9 +87,13 @@ enum
 	_listing_closed = 8,
 	/* its token sealed with a password's key */
 	_listing_password = 16,
+	/* a dedicated server's game, as OpenCE's version 39 says it: set with
+	_listing_dedicated by a dedicated server that announces 39 or later
+	(HALO_PORT_ADVERTISED_DEDICATED_VERSION); either bit lists a game as
+	dedicated */
+	_listing_dedicated_opence = 32,
 	/* a dedicated server's game, nobody playing at the host (ChupathingyCE's;
-	OpenCE's browsers take no notice of a bit they don't know, and may list
-	these apart) */
+	OpenCE's browsers take no notice of a bit they don't know) */
 	_listing_dedicated = 128,
 	STAMP_SIZE = 8,
 	/* the signed part's end: everything but the signature */
@@ -89,7 +104,10 @@ enum
 		P2P_SIGNATURE_SIZE,
 	MAXIMUM_GAMES = 256,
 	MAXIMUM_TOMBSTONES = 256,
-	MAXIMUM_QUEUED = 64,
+	/* (a burst of current listings, as a broker's on subscribing: 292 bytes
+	each, 37 KB in all on every platform; the original Xbox builds no
+	public games, port/xbox/src/xbox_p2p.c) */
+	MAXIMUM_QUEUED = 128,
 
 	/* milliseconds */
 	REPUBLISH_INTERVAL = 30000,
@@ -103,6 +121,10 @@ enum
 	/* (wide: a host whose clock is off is still listed) */
 	LIVE_WINDOW = 3600,
 };
+
+/* (delta_compat.h tells OpenCE's dedicated servers apart by these bits) */
+typedef char listing_dedicated_bits_match[_listing_dedicated_opence == DELTA_COMPAT_LISTING_DEDICATED_OPENCE &&
+	_listing_dedicated == DELTA_COMPAT_LISTING_DEDICATED ? 1 : -1];
 
 static const char signature_label[] = "hceu-lobby-1";
 
@@ -125,6 +147,9 @@ struct listing
 	char name[P2P_LISTING_NAME_SIZE + 1];
 	char map[P2P_LISTING_MAP_SIZE + 1];
 	char gametype[P2P_LISTING_GAMETYPE_SIZE + 1];
+	/* the stamp's first byte: the game's kind (version 37; the rest of the
+	stamp is reserved, and whatever it holds is signed over and kept) */
+	unsigned char kind;
 	/* the signed part's size */
 	int signed_size;
 };
@@ -178,6 +203,9 @@ static struct
 	unsigned long sequence;
 	unsigned char listing[MAXIMUM_LISTING_SIZE];
 	int listing_size;
+	/* (the network version it carries: a newer one the legacy table proves
+	publishes it again at once, delta.c's auto-announce) */
+	int listing_version;
 	unsigned long published_time;
 	/* a publish wanted (the game changed, a query, the slot needs mending),
 	not before this */
@@ -268,14 +296,19 @@ static int listing_make(unsigned char *bytes, int flags)
 	unsigned char *signed_part = bytes;
 	unsigned char data[sizeof(signature_label) - 1 + MAXIMUM_LISTING_SIZE];
 	int size = 0;
+	int version = delta_legacy_announce();
 
 	if (lobby.has_password && !(flags & _listing_closed))
 		flags |= _listing_password;
+	if ((flags & _listing_dedicated) && version >= HALO_PORT_ADVERTISED_DEDICATED_VERSION)
+		flags |= _listing_dedicated_opence;
 	bytes[size++] = 'H';
 	bytes[size++] = 'L';
 	bytes[size++] = LISTING_FORMAT;
-	bytes[size++] = (unsigned char)(delta_legacy_announce() >> 8);
-	bytes[size++] = (unsigned char)delta_legacy_announce();
+	bytes[size++] = (unsigned char)(version >> 8);
+	bytes[size++] = (unsigned char)version;
+	if (!(flags & _listing_closed))
+		lobby.listing_version = version;
 	bytes[size++] = (unsigned char)flags;
 	put_long(bytes + size, ++lobby.sequence);
 	size += 4;
@@ -368,6 +401,9 @@ static int listing_read(const unsigned char *bytes, int size, struct listing *li
 	{
 		return 0;
 	}
+	if (offset + STAMP_SIZE > size)
+		return 0;
+	listing->kind = bytes[offset];
 	offset += STAMP_SIZE;
 	if (offset + P2P_SIGNATURE_SIZE != size)
 		return 0;
@@ -446,7 +482,7 @@ static void update_hosting(const unsigned char *token, int player_count, int max
 		return;
 	}
 	if ((lobby.republish_wanted && (long)(p2p_now() - lobby.republish_time) >= 0) ||
-		elapsed(lobby.published_time, REPUBLISH_INTERVAL))
+		elapsed(lobby.published_time, REPUBLISH_INTERVAL) || delta_legacy_announce() != lobby.listing_version)
 	{
 		publish();
 	}
@@ -536,6 +572,31 @@ static int queued_joinable(const unsigned char *payload, int size)
 	return size >= MINIMUM_LISTING_SIZE && version_joinable(payload[3] << 8 | payload[4]);
 }
 
+/* whether a listing's header says a game of about now (its signature not
+checked yet: the queue's intake and the queue read it alike). A slot's
+retained copy: only one within RETAINED_WINDOW (a host that died left it,
+and nothing cleared it); a live one: within LIVE_WINDOW, not one long gone,
+published again by someone who kept it */
+static int listing_current(const unsigned char *payload, int size, int retained)
+{
+	long difference, window = retained ? RETAINED_WINDOW : LIVE_WINDOW;
+
+	if (size < MINIMUM_LISTING_SIZE || size > MAXIMUM_LISTING_SIZE || payload[0] != 'H' || payload[1] != 'L' ||
+		payload[2] != LISTING_FORMAT)
+	{
+		return 0;
+	}
+	/* (the time: bytes 10 to 13) */
+	difference = (long)(get_long(payload + 10) - (unsigned long)time(NULL));
+	return difference <= window && difference >= -window;
+}
+
+/* (tools/p2p_lobby_check.c builds the lobby without the intake's checks too,
+to show what they keep: 1 the time, 2 the version, 3 both) */
+#ifndef P2P_LOBBY_INTAKE_CHECKS
+#define P2P_LOBBY_INTAKE_CHECKS 3
+#endif
+
 void p2p_lobby_slot_heard(const char *hash_text, const unsigned char *payload, int size, int retained)
 {
 	unsigned char key_hash[P2P_KEY_HASH_SIZE];
@@ -569,6 +630,9 @@ void p2p_lobby_slot_heard(const char *hash_text, const unsigned char *payload, i
 		game->heard_time = p2p_now();
 		return;
 	}
+	/* (one out of its window takes no place in the queue) */
+	if ((P2P_LOBBY_INTAKE_CHECKS & 1) && !listing_current(payload, size, retained))
+		return;
 	for (index = 0; index < lobby.queue_count; index++)
 	{
 		if (lobby.queue[index].size == size && !memcmp(lobby.queue[index].payload, payload, (size_t)size))
@@ -577,7 +641,7 @@ void p2p_lobby_slot_heard(const char *hash_text, const unsigned char *payload, i
 	if (lobby.queue_count == MAXIMUM_QUEUED)
 	{
 		/* (full: a joinable listing takes the place of one that is not) */
-		if (!queued_joinable(payload, size))
+		if (!(P2P_LOBBY_INTAKE_CHECKS & 2) || !queued_joinable(payload, size))
 			return;
 		for (index = lobby.queue_count - 1; index >= 0 && queued_joinable(lobby.queue[index].payload, lobby.queue[index].size);
 			index--)
@@ -691,10 +755,12 @@ static void listing_take(const struct queued *queued, const struct listing *list
 	shown->player_count = (unsigned char)listing->player_count;
 	shown->maximum_player_count = (unsigned char)listing->maximum_player_count;
 	shown->engine_type = (unsigned char)listing->engine_type;
+	shown->kind = listing->kind;
 	shown->open = (listing->flags & _listing_open) != 0;
 	shown->in_progress = (listing->flags & _listing_in_progress) != 0;
 	shown->has_teams = (listing->flags & _listing_has_teams) != 0;
-	shown->dedicated = (listing->flags & _listing_dedicated) != 0;
+	shown->dedicated = (listing->flags & (_listing_dedicated | _listing_dedicated_opence)) != 0;
+	shown->opence_server = (unsigned char)delta_compat_opence_server_listing(listing->flags);
 	shown->version = (unsigned short)listing->version;
 	shown->ping = -1;
 }
@@ -731,16 +797,9 @@ static void update_browsing(void)
 		{
 			continue;
 		}
-		/* a slot's retained copy: only one of about now (a host that died
-		left it, and nothing cleared it); a live one: not one long gone,
-		published again by someone who kept it */
-		{
-			long difference = (long)(listing.time - (unsigned long)time(NULL));
-			long window = queued.retained ? RETAINED_WINDOW : LIVE_WINDOW;
-
-			if (difference > window || difference < -window)
-				continue;
-		}
+		/* (heard in its window, it may have left it since) */
+		if (!listing_current(queued.payload, queued.size, queued.retained))
+			continue;
 		/* (the work, without the lock: the game's threads need not wait) */
 		pthread_mutex_unlock(&p2p_lock);
 		good = listing_signed(queued.payload, &listing);
@@ -811,18 +870,28 @@ void p2p_set_hosting_public(int public)
 void p2p_set_hosting_password(const char *password)
 {
 	unsigned char key[P2P_PASSWORD_KEY_SIZE];
+	unsigned char join_key[P2P_PASSWORD_KEY_SIZE];
 	int has_password = password && *password;
 
-	/* (the key takes a while: not under the lock) */
+	/* (the keys take a while: not under the lock. The listing's, salted with
+	the signing key as every browser opens it; the invite link's, salted with
+	the key's hash, which the link holds) */
 	if (has_password)
+	{
+		unsigned char hash[P2P_KEY_HASH_SIZE];
+
 		p2p_password_key(password, p2p_signing_key(), key);
+		p2p_key_hash(p2p_public_key(), hash);
+		p2p_join_password_key(password, hash, join_key);
+	}
 	pthread_mutex_lock(&p2p_lock);
 	if (has_password != lobby.has_password ||
 		(has_password && !p2p_equal(key, lobby.password_key, P2P_PASSWORD_KEY_SIZE)))
 	{
-		/* (a new invite, if one was listed: who saw it, with no password or
-		another, cannot join with it) */
-		p2p_new_invite_if_listed();
+		/* (a new invite, listed or not: whoever has the old one, which
+		joined without this password, cannot join with it; the new one is
+		locked, and only the password opens it) */
+		p2p_new_invite_for_password(has_password ? join_key : NULL);
 		lobby.has_password = has_password;
 		if (has_password)
 			memcpy(lobby.password_key, key, sizeof(key));
@@ -833,6 +902,7 @@ void p2p_set_hosting_password(const char *password)
 	}
 	pthread_mutex_unlock(&p2p_lock);
 	memset(key, 0, sizeof(key));
+	memset(join_key, 0, sizeof(join_key));
 }
 
 void p2p_set_game_listing(const char *name, const char *map, const char *gametype, int engine_type, int open,

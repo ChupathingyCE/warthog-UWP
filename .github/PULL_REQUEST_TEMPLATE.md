@@ -1,5 +1,3 @@
-<!-- Open pull requests against ChupathingyCE/warthog's main. -->
-
 **What it does**
 
 

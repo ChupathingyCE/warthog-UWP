@@ -33,6 +33,10 @@ def refresh_settings_assets() -> None:
         contents = "\n".join(lines)
         if not path.is_file() or path.read_text(encoding="utf-8") != contents:
             path.write_text(contents, encoding="utf-8")
+    pages = Path("port/assets/menus/chupathingy/settings_pages.xml")
+    contents = "\n".join(port_settings.chupathingy_settings_pages())
+    if not pages.is_file() or pages.read_text(encoding="utf-8") != contents:
+        pages.write_text(contents, encoding="utf-8")
 
 
 def uwp_configure_inputs() -> List[Path]:
@@ -144,7 +148,8 @@ def generate_uwp_build(n: Writer, sln: Any) -> None:
         "-DHALO_UWP_PC=1",
         "-DHALO_CUSTOM_EDITION=1", "-DHALO_MAP_LIST=1", *game_browser_defines(sln),
         "-DHALO_GUEST_IMAGE_BASE=0x70000000u",
-        "-DHALO_XBOX_UWP=1", "-nostdinc", "-fshort-wchar",
+        "-DHALO_XBOX_UWP=1", "-DHALO_DELTA_PLATFORM=_delta_platform_xbox_uwp",
+        "-nostdinc", "-fshort-wchar",
         "-fno-stack-protector", "-fno-unwind-tables",
         "-fno-asynchronous-unwind-tables", "-femulated-tls",
         "-fno-pic", "-fno-pie", "-ffp-contract=off", "-O2",

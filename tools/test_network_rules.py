@@ -1,4 +1,4 @@
-"""Tests of network versions 30 to 36: the C tests of the rules every machine
+"""Tests of network versions 30 to 38: the C tests of the rules every machine
 shares (port/linux/tests/network_rules_test.c: the aim assist policy
 message's and the input entry's bytes, the stamp window, the elevator's
 correction and riders, the policy's reach), built with the build machine's C
@@ -129,9 +129,13 @@ def test_settings_record_by_the_hosts_version():
     piece = source[source.index("static boolean network_game_client_receive_game_settings_piece("):]
     piece = piece[:piece.index("\n}\n")]
     assert "network_rules_settings_size_taken(network_game_client_host_network_version(), piece->total_size)" in piece
-    assert "network_rules_settings_fold_options(" in piece and "network_rules_extended_options_sanitize(" in piece
+    assert "network_rules_settings_fold(" in piece and "network_rules_extended_options_sanitize(" in piece
+    # (a newer version's layout from the table: the options' bytes by the
+    # host's version, the record no larger than the staging's room)
+    assert "network_rules_settings_options_size(network_game_client_host_network_version()," in piece
+    assert "piece->total_size > NETWORK_GAME_CLIENT_SETTINGS_MAXIMUM" in piece
     assert piece.count("network_game_client_leave_unsupported_game_type(") == 2
-    assert "doesn't support yet" in source
+    assert "Chupathingy doesn't have yet" in source
 
 
 def test_policy_setting_is_documented():
@@ -145,10 +149,10 @@ def test_the_version_and_the_wire():
     limits = (ROOT / "port/linux/include/halo_port_limits.h").read_text(encoding="utf-8")
     delta = (ROOT / "port/linux/include/delta.h").read_text(encoding="utf-8")
     assert "#define HALO_PORT_NETWORK_VERSION 32\n" in limits
-    assert '#define DELTA_WIRE "chupa-32a"' in delta
-    for number in (30, 31, 32, 33, 34, 35, 36):
+    assert '#define DELTA_WIRE "chupa-41a"' in delta
+    for number in (30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41):
         assert re.search(rf'X\({number}, "build-\d+", additive\)', delta)
-    assert "#define HALO_PORT_NETWORK_VERSION_MAXIMUM 37\n" in limits
+    assert "#define HALO_PORT_NETWORK_VERSION_MAXIMUM 42\n" in limits
 
 
 def test_elevator_carry_of_the_tick_is_for_network_games_only():

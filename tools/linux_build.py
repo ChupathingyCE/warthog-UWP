@@ -2,7 +2,7 @@
 
 It compiles the game sources with clang for 32-bit x86 Linux, adds the
 platform layer in ``port/linux/src``, and links an ELF executable at
-``build/linux/halo``. See port/linux/README.md for the design.
+``build/linux/chupathingy``. See port/linux/README.md for the design.
 """
 
 import json
@@ -19,6 +19,9 @@ from .ninja_syntax import Writer
 from .version import VERSION_SOURCES, identity_defines, release_build, version
 
 PORT_DIR = Path("port/linux")
+# the halo that starts chupathingy, beside it in the Linux and FreeBSD builds
+# (port/linux/src/rename_stub.h; TODO(after 0.9.x): remove)
+RENAME_STUB_SCRIPT = Path("port/rename_stub/halo.sh")
 PORT_CONFIG = PORT_DIR / "port.json"
 # the Xbox SDK declarations the game and the platform layer use, in place of
 # the SDK's headers (port/include/xdk/README.md)
@@ -132,6 +135,17 @@ ZLIB_SOURCES = ("adler32.c", "crc32.c", "inffast.c", "inflate.c", "inftrees.c", 
 # (its names prefixed, and the one Z_PREFIX leaves, its error messages, which
 # the game's zlib names the same)
 ZLIB_DEFINES = ("-DZ_PREFIX", "-Dz_errmsg=z_port_errmsg")
+# Zstandard's decoder (port/third_party/zstd): what expands the Halo PC maps
+# compressed with Chimera's chimera-compress (port/linux/src/map_compressed.c)
+ZSTD_DIR = Path("port/third_party/zstd")
+ZSTD_SOURCES = (
+    "lib/common/debug.c", "lib/common/entropy_common.c", "lib/common/error_private.c",
+    "lib/common/fse_decompress.c", "lib/common/xxhash.c", "lib/common/zstd_common.c",
+    "lib/decompress/huf_decompress.c", "lib/decompress/zstd_ddict.c", "lib/decompress/zstd_decompress.c",
+    "lib/decompress/zstd_decompress_block.c",
+)
+# (no assembly, no legacy formats, no multithreading, no tracing)
+ZSTD_DEFINES = ("-DZSTD_DISABLE_ASM=1", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_TRACE=0", "-DDEBUGLEVEL=0")
 # the self-updater's TLS (port/linux/src/posix_update.c)
 MBEDTLS_DIR = Path("port/third_party/mbedtls")
 STB_DIR = Path("port/third_party/stb")
@@ -291,6 +305,11 @@ def musl_math_cflags(abi: str) -> str:
 # port/linux/game/ui_map_list.c, map_packs.c; HALO_MAP_LIST), which the
 # original Xbox's build has too (port/xbox/build.py).
 CUSTOM_EDITION_DEFINES = ["-DHALO_CUSTOM_EDITION", "-DHALO_MAP_LIST"]
+# ... and on the desktop builds alone (Linux, macOS, Windows and the
+# dedicated server), those maps compressed with Chimera's chimera-compress
+# (port/linux/src/map_compressed.c, with ZSTD_SOURCES). The consoles that
+# play Halo PC maps (the Switch) leave them out, and need no zstd
+COMPRESSED_MAP_DEFINES = ["-DHALO_COMPRESSED_MAPS"]
 
 
 def game_browser_defines(sln: Any) -> List[str]:
@@ -302,6 +321,10 @@ def game_browser_defines(sln: Any) -> List[str]:
     # on the desktop; never a build to ship
     if getattr(sln, "console_limits", False):
         defines.append("-DHALO_CONSOLE_LIMITS")
+    # configure.py --packaged: a package manager's build, which never
+    # updates itself (port/linux/src/packaged_install.h)
+    if getattr(sln, "packaged", False):
+        defines.append("-DHALO_PACKAGED")
     return defines
 
 
@@ -534,6 +557,9 @@ class Linux32Units:
     excluded: Set[str] = field(default_factory=set)
     # more platform units, with the platform layer's flags (after port/linux/src's)
     platform_sources: List[Path] = field(default_factory=list)
+    # more units that see the game as its own sources do, as port/linux/game's
+    # (a console port's own, after those)
+    game_unit_sources: List[Path] = field(default_factory=list)
     # more units with the host's ABI, as posix_*.c (after the platform units)
     native_sources: List[Path] = field(default_factory=list)
     # (the movies' FFmpeg: its compiler flags and its libraries, for the build
@@ -545,12 +571,25 @@ class Linux32Units:
     # the portable build's system root and SDL's headers, after the
     # instruction set, for every unit (PortableSdl.cflags)
     sysroot_flags: List[str] = field(default_factory=list)
+    # the instruction set, in place of march_flag's x86 one (a 32-bit ARM
+    # console's: the Steam Link's)
+    instruction_set: Optional[List[str]] = None
+
+
+# the ABI flags only x86 has, which clang rejects for another target: the
+# 32-bit ARM ABI already aligns doubles as MSVC does, and returns a structure
+# of 4 bytes or less in r0
+X86_ABI_FLAGS = ("-malign-double", "-freg-struct-return")
 
 
 def _retarget(flags: List[str], target_flags: List[str]) -> List[str]:
     """flags (LINUX_ABI_FLAGS or POSIX_FLAGS) for another target"""
     assert flags[:len(LINUX_TARGET_FLAGS)] == LINUX_TARGET_FLAGS
-    return [*target_flags, *flags[len(LINUX_TARGET_FLAGS):]]
+    rest = flags[len(LINUX_TARGET_FLAGS):]
+    if not any(flag.startswith(("--target=i686", "--target=i386", "--target=x86")) or flag == "-m32"
+               for flag in target_flags):
+        rest = [flag for flag in rest if flag not in X86_ABI_FLAGS]
+    return [*target_flags, *rest]
 
 
 def linux32_objects(n: Writer, units: Linux32Units, obj_dir: Path, extra_cflags: List[str],
@@ -563,13 +602,14 @@ def linux32_objects(n: Writer, units: Linux32Units, obj_dir: Path, extra_cflags:
     platform_semantics_header = units.platform_semantics_header
     browser_defines = ["-DHALO_GAME_BROWSER"] if units.game_browser else []
     # the instruction set, and the portable build's system root
-    target = [march_flag(sln), *units.sysroot_flags]
+    target = [*(units.instruction_set if units.instruction_set is not None else [march_flag(sln)]),
+              *units.sysroot_flags]
     # (a debug build checks its stack frames, and stops at the first one
     # overrun, as it stops at the first failed assertion; a release build
     # does not, so that an overrun nobody has met cannot end a game)
     abi = " ".join(_retarget(LINUX_ABI_FLAGS, units.target_flags) + target
                    + (["-DHALO_RELEASE"] if getattr(sln, "port_release", False) else ["-fstack-protector-strong"])
-                   + browser_defines + CUSTOM_EDITION_DEFINES + units.extra_flags
+                   + browser_defines + CUSTOM_EDITION_DEFINES + COMPRESSED_MAP_DEFINES + units.extra_flags
                    + units.ffmpeg[0])
     port_include = PORT_DIR / "include"
     sdk_flags = f"-idirafter {XDK_INCLUDE}"
@@ -613,6 +653,8 @@ def linux32_objects(n: Writer, units: Linux32Units, obj_dir: Path, extra_cflags:
     # sources do (port/linux/game).
     for source in sorted(Path(config["game_sources"]).glob("*.c")):
         add_object(source, game_cflags)
+    for source in units.game_unit_sources:
+        add_object(source, game_cflags)
     # the dedicated server's director, with the game browser (server/)
     if units.game_browser:
         for source in sorted(Path("server/src").glob("*.c")):
@@ -632,6 +674,7 @@ def linux32_objects(n: Writer, units: Linux32Units, obj_dir: Path, extra_cflags:
         f"-I{QRCODEGEN_DIR}",
         f"-I{MONOCYPHER_DIR}",
         f"-I{ZLIB_DIR}",
+        f"-I{ZSTD_DIR / 'lib'}",
         "-Isource -Isource/cseries",
         sdk_flags,
         *units.include_flags,
@@ -694,6 +737,9 @@ def linux32_objects(n: Writer, units: Linux32Units, obj_dir: Path, extra_cflags:
     # the port's zlib
     for name in ZLIB_SOURCES:
         add_object(ZLIB_DIR / name, " ".join([abi, "-std=gnu11", *ZLIB_DEFINES, "-w"]))
+    # Zstandard's decoder, for compressed Halo PC maps (map_compressed.c)
+    for name in ZSTD_SOURCES:
+        add_object(ZSTD_DIR / name, " ".join([abi, "-std=gnu11", *ZSTD_DEFINES, "-w"]))
     # the game's sin, pow and the rest, the same on every port
     # (port/include/halo_math.h)
     for source in musl_math_sources():
@@ -708,7 +754,7 @@ def generate_linux_build(n: Writer, sln: Any) -> None:
     config = _load_port_config()
     build_dir: Path = sln.build_dir / "linux"
     obj_dir = build_dir / "obj"
-    output = build_dir / "halo"
+    output = build_dir / "chupathingy"
     cc = sln.linux_cc or "clang"
     prefix_header = PORT_DIR / "include" / "halo_linux_prefix.h"
     semantics_header = build_dir / "halo_msvc_semantics.h"
@@ -817,7 +863,11 @@ def generate_linux_build(n: Writer, sln: Any) -> None:
                          # configure.py --window-rebase: the memory window wherever
                          # HALO_WINDOW_BASE puts it (source/cseries/xbox_address.h), to
                          # test on the desktop what the Switch needs; never a build to ship
-                         extra_flags=["-DHALO_WINDOW_REBASE"] if getattr(sln, "window_rebase", False) else [])
+                         extra_flags=(["-DHALO_WINDOW_REBASE"] if getattr(sln, "window_rebase", False) else [])
+                         # configure.py --packaged and --console-limits (game_browser_defines),
+                         # which the game's own units (source/) take too
+                         + (["-DHALO_PACKAGED"] if getattr(sln, "packaged", False) else [])
+                         + (["-DHALO_CONSOLE_LIMITS"] if getattr(sln, "console_limits", False) else []))
 
     def emit(obj_dir: Path, output: Path, extra_cflags: List[str], extra_ldflags: List[str],
              implicit_inputs: List[Path], validator: Optional[Path] = None) -> None:
@@ -876,7 +926,7 @@ def generate_linux_build(n: Writer, sln: Any) -> None:
     # simply goes without, and deleting it trains a new one.
     profile = pgo_profile(sln, LINUX_PROFILE, [], cc)
     if pgo_mode(sln) == "train" and profile == LINUX_PROFILE:
-        instrumented = build_dir / "pgo-generate" / "halo"
+        instrumented = build_dir / "pgo-generate" / "chupathingy"
         emit(build_dir / "pgo-generate" / "obj", instrumented, ["-fprofile-generate"], ["-fprofile-generate"], [])
         n.build(
             outputs=profile,
@@ -895,5 +945,9 @@ def generate_linux_build(n: Writer, sln: Any) -> None:
     # internet play's MQTT brokers, a file beside the game (network.brokers_file)
     brokers = build_dir / "brokers.txt"
     n.build(outputs=brokers, rule="linux_copy", inputs=Path("port/assets/network/brokers.txt"))
-    n.build(outputs="linux", rule="phony", inputs=[output, brokers, validator, *sdl_outputs])
+    # halo, which starts chupathingy, for what started the game by its old
+    # name (port/linux/src/rename_stub.h; TODO(after 0.9.x): remove)
+    stub = build_dir / "halo"
+    n.build(outputs=stub, rule="linux_copy", inputs=RENAME_STUB_SCRIPT)
+    n.build(outputs="linux", rule="phony", inputs=[output, brokers, validator, stub, *sdl_outputs])
     n.newline()

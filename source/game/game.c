@@ -322,6 +322,8 @@ void game_initialize(
 	return;
 }
 
+void determinism_check_game_load(unsigned long *random_seed);
+
 void game_tick(
 	void)
 {
@@ -349,20 +351,28 @@ void game_tick(
 	cheats_network_client_enforce();
 	remove_quitting_players_from_game();
 	game_allegiance_update();
+	HALO_PERF_BEGIN(_halo_perf_tick_units);
 	units_update();
+	HALO_PERF_END(_halo_perf_tick_units);
 	/* (the host's actors drive the host's units, which a client of the
 	distributed netcode has from the host: its own would fight the host's
 	positions, and could place objects of their own) */
+	HALO_PERF_BEGIN(_halo_perf_tick_ai);
 	if (!network_game_distributed_client())
 		ai_update();
 	else
 		network_actors_drive();
+	HALO_PERF_END(_halo_perf_tick_ai);
+	HALO_PERF_BEGIN(_halo_perf_tick_units);
 	players_update_before_game();
+	HALO_PERF_END(_halo_perf_tick_units);
 
 	seconds_per_tick = game_globals->players_are_double_speed
 		? 1.0f / (2 * TICKS_PER_SECOND)
 		: 1.0f / TICKS_PER_SECOND;
+	HALO_PERF_BEGIN(_halo_perf_tick_effects);
 	effects_update(seconds_per_tick);
+	HALO_PERF_END(_halo_perf_tick_effects);
 	/* An antenna's chain is a simulation of the Xbox's own step, an update a
 	tick: stepped a frame at a time, its springs, its carry and its points'
 	physics act against the frames' own movement of it, and a vehicle at
@@ -373,7 +383,9 @@ void game_tick(
 	rumble_update();
 	first_person_weapons_update();
 	unlock_global_random_seed();
+	HALO_PERF_BEGIN(_halo_perf_tick_game_engine);
 	game_engine_update();
+	HALO_PERF_END(_halo_perf_tick_game_engine);
 	editor_update();
 	/* port: in network co-op only the host runs the scripts. A client running
 	them would place the map's actors and objects a second time and make
@@ -381,10 +393,17 @@ void game_tick(
 	if (!(network_game_distributed_client() && network_coop_active()))
 		hs_update();
 	recorded_animations_update();
+	HALO_PERF_BEGIN(_halo_perf_tick_objects);
 	objects_update();
+	HALO_PERF_END(_halo_perf_tick_objects);
+	HALO_PERF_BEGIN(_halo_perf_tick_units);
 	players_update_after_game();
+	HALO_PERF_END(_halo_perf_tick_units);
 	hud_update();
 	player_effect_update();
+	/* port: the wind steps once a tick (scenario.c; it stepped by the
+	frames' time) */
+	scenario_tick_update();
 	/* port: and at its end, before the frame draws the lights */
 	game_state_check_data_arrays();
 	lights_port_recover();
@@ -617,6 +636,11 @@ boolean game_load(
 
 	random_seed_debug_log(TRUE);
 	csmemcpy(&game_globals->options, options, sizeof(*options));
+	/* port: debug.determinism's games all play from one seed
+	(port/linux/game/determinism_check.c) */
+#ifndef HALO_CONSOLE_NO_NETWORK_TEST
+	determinism_check_game_load(&game_globals->options.random_seed);
+#endif
 	if (scenario_load(options->map_name))
 	{
 		game_globals->map_loaded = TRUE;

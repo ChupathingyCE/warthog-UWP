@@ -32,6 +32,15 @@ not just the playlist's.
 timberland@ce    team_slayer
 ```
 
+A map's name is its file's name without `.map`, as Halo PC takes it:
+commas, brackets and spaces too (`bigassv2,104@ce`, `[h3]_sandtrap@ce`).
+A name with a space (or a `#`) goes in double quotes:
+
+```
+"skedar v2@ce"   slayer
+"h3 foundry@ce"  ctf
+```
+
 **HaloMD maps**, in `maps_md/`, go in as `<name>@md`:
 
 ```
@@ -76,9 +85,17 @@ name is 1 to 8 letters and digits, other than `ce`, `md`, `pc`, `de`, `fr`,
 
 The older folders still work: `maps/ce/` (ChupathingyCE 0.7.0b and before),
 `md_maps/`, and OpenCE's `custom_maps/` for Custom Edition maps. A file
-named `<name>@ce.map` (`@md`, `@pc`) in `maps/` plays too. The server never
-moves folders itself unless `HALO_MOVE_OLD_MAP_FOLDERS=yes` (see
-[Settings](settings.md)).
+named `<name>@ce.map` (`@md`, `@pc`) in `maps/` plays too. The server reads
+the old folders where they are and never moves them (the game's
+`HALO_MOVE_OLD_MAP_FOLDERS` does nothing on the server).
+
+## The playlist's map set
+
+If your playlist has a verified map set on Chupathingy's site, set
+`HALO_PLAYLIST_ID` to its id (for example `HALO_PLAYLIST_ID=c_ce_maps`). The
+server sends it with its game list entry. Players who join then see which of
+the playlist's maps they don't have, and can download them before the game
+starts. See [docs/playlist-maps.md](../../docs/playlist-maps.md).
 
 ## Game types
 
@@ -135,8 +152,21 @@ game; if there isn't one, that player waits for a second.
 | `slayer.txt` | Slayer and Team Slayer, every map. |
 | `bloodgulch.txt` | Blood Gulch only, Team Slayer and Slayer in turn, for the biggest games. |
 | `gearbox.txt` | Halo PC's stock maps as Custom Edition has them (`@ce`), Slayer and Team Slayer in turn. |
-| `gearbox.txt` | Halo PC's own maps (`@ce`), Slayer and Team Slayer in turn. |
 | `grifball.txt` | Grifball: Open Pitch on Blood Gulch, then Grifball on the smaller CTF maps. Chupathingy clients only. |
+
+## Event playlists
+
+`server/events/` in the repository has playlists and game types for
+one-off events. They are not in the server's download. To use one, copy
+its game types into the data folder's `admin/gametypes/` and its playlist
+into `playlists/`.
+
+`server/events/h2-anniversary/` is for the Halo 2 anniversary weekend:
+seven game types after Halo 2's classic playlists (`h2_slayer`, `h2_swat`,
+`h2_snipers`, `h2_ctf`, `h2_rockets`, `h2_oddball`, `h2_ffa`) and a
+12-entry playlist, `c_h2_anniversary.txt`, on the stock Xbox maps. They use
+only options the game already has, so every player can join. Its last
+entry is free for all, so a lone player is not left waiting.
 
 ## Playlists made on the server
 

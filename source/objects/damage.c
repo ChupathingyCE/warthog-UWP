@@ -1028,6 +1028,9 @@ static void damage_data_validate_owner(
 {
 	if (damage->owner_player_index != NONE && !player_try_and_get(damage->owner_player_index))
 		damage->owner_player_index = NONE;
+	/* port: nor does damage keep an owner object that is gone */
+	if (damage->owner_object_index != NONE && !object_try_and_get(damage->owner_object_index))
+		damage->owner_object_index = NONE;
 }
 
 static void object_damage_aftermath(
@@ -1124,7 +1127,7 @@ static void object_damage_aftermath(
 				being_damaged_flags,
 				_object_being_damaged_body_depleted_bit))
 		{
-#ifdef HALO_GAME_BROWSER
+#ifdef HALO_PORT_GAME_REPORTS
 			/* (the damage of the kill about to be counted, for the game
 			list's statistics recorder: port/linux/game/game_stats.c) */
 			void game_stats_kill_damage(long definition_index);
@@ -1136,7 +1139,7 @@ static void object_damage_aftermath(
 				damage->owner_player_index,
 				damage->owner_object_index,
 				damage->owner_team_index);
-#ifdef HALO_GAME_BROWSER
+#ifdef HALO_PORT_GAME_REPORTS
 			game_stats_kill_damage(NONE);
 #endif
 		}
@@ -1965,16 +1968,31 @@ void object_cause_damage(
 	return;
 }
 
+/* port: an explosion damages what is around it, each object it damages can
+make an effect of its own (its area damage effect, or its destruction's),
+and that effect's explosion damages what is around it in turn, all in one
+call: a chain of explosions nests as deep as it runs. On the Xbox it ran
+out where the effects did (256 at once); the native builds have room for
+many more effects (halo_port_capacity.h), and a long enough chain ran out
+of stack instead (crash reports from 0.8.0e and 0.8.0f). A chain stops
+where the Xbox's would have at the latest. */
+#define MAXIMUM_AREA_OF_EFFECT_NESTING 256
+
 void area_of_effect_cause_damage(
 	struct damage_data *damage,
 	long unused_object_index)
 {
+	static short area_of_effect_nesting = 0;
 	struct damage_effect_definition *definition =
 		damage_effect_definition_get(damage->definition_index);
 	/* the native builds damage more objects per explosion
 	(halo_port_capacity.h): 64 runs out in a crowd of 128 players */
 	long object_indices[HALO_PORT_MAXIMUM_AREA_OF_EFFECT_OBJECTS];
 	short object_count;
+
+	if (area_of_effect_nesting >= MAXIMUM_AREA_OF_EFFECT_NESTING)
+		return;
+	area_of_effect_nesting++;
 
 	object_count = objects_in_sphere(
 		0,
@@ -1998,6 +2016,7 @@ void area_of_effect_cause_damage(
 	}
 
 	breakable_surface_damage_area_of_effect(damage);
+	area_of_effect_nesting--;
 	return;
 }
 
@@ -2242,7 +2261,15 @@ static long get_player_index_from_object_or_parents(
 			break;
 		}
 
-		object_index = object_get(object_index)->object.parent_object_index;
+		{
+			// the parent may be gone already (a projectile can outlive its owner)
+			struct object_datum *object = object_try_and_get(object_index);
+
+			if (!object)
+				break;
+
+			object_index = object->object.parent_object_index;
+		}
 	}
 
 	return player_index;

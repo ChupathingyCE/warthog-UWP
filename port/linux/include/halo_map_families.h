@@ -141,6 +141,10 @@ void map_downloaded_mark(char const *map_name);
 map downloader's maps: port/linux/src/map_download.c) */
 void map_downloaded_remember(char const *map_name);
 
+/* whether the first two dwords of a file are an MCC Halo CE map's header
+(cache version 13; every build) */
+boolean map_family_header_is_mcc(unsigned long const *header);
+
 #ifdef HALO_CUSTOM_EDITION
 /* a family's cache version: 609 for Custom Edition's, 7 for HaloMD's and
 Halo PC retail's, 5 for the Xbox's and a pack's */
@@ -150,6 +154,17 @@ long map_family_cache_version(short family);
 Halo PC's ui), in maps_ce or its older places: FALSE if there is none (path
 then the place it goes) */
 boolean map_family_resource(char const *name, char *path, long size);
+
+/* whether Custom Edition's resource maps (bitmaps.map, sounds.map, loc.map),
+which every family past the Xbox's reads, are in maps_ce or its older places
+and are Custom Edition's: FALSE if one is missing, is not a resource map of
+its kind, or is Halo PC retail's own (whose resources are named for their
+pixels' and permutations' numbers, not Custom Edition's <path>__pixels and
+<path>__permutations). message (size bytes; NULL for none) is then what the
+player is told (MAP_REASON_CE_RESOURCES, halo_join_reasons.h). Each place
+looked at is logged when the answer changes; the files are read again only
+when one of them changes */
+boolean map_family_resources_ready(char *message, long size);
 
 /* the file of a map of a family past the Xbox's (its file's name without
 the suffix), as cache_files_windows.c opens it: the path (for CreateFileA)
@@ -183,9 +198,16 @@ any, which forgets it): map_family_find gives the file of that version, if
 there is one, so that the map loaded is the host's */
 void map_family_set_game_version(char const *map, unsigned long version);
 
+/* an MCC map of a name in a family's folders (Custom Edition's, Halo PC's):
+its path. The loaders find none (map_family_find): the game says it is not
+supported yet (MAP_REASON_MCC_UNSUPPORTED, halo_join_reasons.h) */
+boolean map_family_find_mcc(short family, char const *file, char *path, long size);
+
 /* every multiplayer map of a family past the Xbox's, in its folders: each
 one's file's name (without the suffix, each once), passed to found */
 void map_family_list(short family, void (*found)(char const *file, void *context), void *context);
+/* the same for the family's MCC maps, which the menus list greyed */
+void map_family_list_mcc(short family, void (*found)(char const *file, void *context), void *context);
 #endif
 
 #endif

@@ -5,18 +5,26 @@ The distributed netcode's rules that need no game to decide: what a client
 does with the host's word on its own player standing on an elevator, which
 datagrams are near enough in time to be taken, the bytes of the aim assist
 policy message and of a player's input entry, which device a player aims
-with, and what versions 33 to 36 changed (the game settings record's size by
+with, and what versions 33 to 38 changed (the game settings record's size by
 the host's version, the gametype's further options, the host's shield effects
-message, how near a static target's copy must be). network_distributed.c asks, the unit tests (port/linux/tests/
-network_rules_test.c) check the answers byte for byte. Nothing here has a
-dependency but the C library; multi-byte values are little-endian, as on
-every machine the game runs on.
+message, how near a static target's copy must be), and the layouts those
+versions' facts make, which a signed legacy table extends for newer versions
+(delta.h, "layouts"), a host's budget for its client machines' lobby
+messages, and which machines a host's limit on machines of one address
+refuses. network_distributed.c asks, the unit tests (port/linux/tests/
+network_rules_test.c, lobby_budget_test.c, address_limit_test.c) check the
+answers byte for byte. Nothing here has
+a dependency but the C library and delta.h's numbers; multi-byte values are
+little-endian, as on every machine the game runs on.
 */
 
 #ifndef __NETWORK_RULES_H
 #define __NETWORK_RULES_H
 
+#include <stddef.h>
 #include <stdint.h>
+
+struct delta_layout_fact;
 
 /* ---------- constants */
 
@@ -85,6 +93,12 @@ only. A message over the stream is taken whatever its stamp. The distance
 is measured unsigned. */
 int network_rules_stamp_window(int32_t *latest, int32_t stamp, int from_stream, uint32_t window);
 
+/* whether a client's stamp of the host's tick (a hit report's) is one the
+host can take at its tick now: not NONE (-1), not after now, and no more than
+maximum_age ticks before it. The age is measured without wrapping, so a
+stamp from long before the game began is refused as any old one is. */
+int network_rules_report_stamp_taken(int32_t now, int32_t stamp, int32_t maximum_age);
+
 /* writes the aim assist policy message (NETWORK_RULES_AIM_ASSIST_SIZE bytes,
 a reliable data message of one entry): block is 0 or 1 */
 void network_rules_aim_assist_write(uint8_t *message, int block, int32_t game_time);
@@ -120,7 +134,7 @@ what the host last said (blocked until it speaks), never otherwise */
 int network_rules_aim_assist_blocks(int game_in_progress, int main_menu_active, int is_host, int is_client,
 	int host_setting, int client_policy_blocked);
 
-/* ---------- network versions 33 to 36 */
+/* ---------- network versions 33 to 38 */
 
 /* the versions that changed what a client does: 34 has shield-only scenery
 and devices as static targets (every machine recharges them, a client
@@ -167,10 +181,10 @@ enum
 };
 
 /* the host's shield effects (message 91, reliable, to a client): the header,
-the effects as a 16-bit value (0 stock to 5) and 16 bits that are 0 */
+the effects as a 16-bit value (0 stock to 6; 6 leaves each machine its own player's look) and 16 bits that are 0 */
 #define NETWORK_RULES_SHIELD_EFFECTS_KIND 91
 #define NETWORK_RULES_SHIELD_EFFECTS_SIZE 12
-#define NETWORK_RULES_SHIELD_EFFECTS_MAXIMUM 5
+#define NETWORK_RULES_SHIELD_EFFECTS_MAXIMUM 6
 
 /* how far (world units) past a static target's bounding sphere a host's
 event on another copy of one reaches, before an area effect's cutoff */
@@ -205,15 +219,27 @@ the mode only on the Slayer engine (SWAT on any, Infection with teams alone,
 Gun Game free for all alone), else NETWORK_RULES_MODE_NONE; hardcore (on any
 engine) in *hardcore */
 int network_rules_extended_options_mode(uint8_t const *options, int slayer, int teams, int *hardcore);
+/* a game's kind byte in a listing or a LAN advertisement (version 37): the
+low seven bits an OpenCE game type's number (0 none, 1 SWAT, 2 Infection,
+3 Gun Game), bit 7 Hardcore. Its name for a list, in capitals, or NULL for
+a game with no name of its own (a stock game). The mode counts only on the
+Slayer engine (2 in the stock order, 1 CTF to 5 Race) and an unknown mode is
+none; Hardcore on its own is "HARDCORE " and the engine's name (no name for
+an engine outside 1 to 5). short_form: "HC SWAT" for "HARDCORE SWAT". The
+name is the game types this build does not play, so a name is also the
+reason to leave the game unjoined. Nothing here rejects a kind */
+char const *network_rules_kind_name(int kind, int engine, int short_form);
 
 /* writes the shield effects message (NETWORK_RULES_SHIELD_EFFECTS_SIZE bytes,
 a reliable data message of one entry); effects past the last are stock */
 void network_rules_shield_effects_write(uint8_t *message, int effects, int32_t game_time);
 /* checks a message that came from the host as network_rules_aim_assist_read
-does: the size, the data type, kind 91, one entry, effects 0 to 5, the 16
-bits after them 0, not from a datagram. Returns whether to take it, and in
+does: the size, the data type, kind 91, one entry, effects 0 to maximum (the
+host's layout's, NETWORK_RULES_SHIELD_EFFECTS_MAXIMUM built in), the 16 bits
+after them 0, not from a datagram. Returns whether to take it, and in
 *effects what it says. */
-int network_rules_shield_effects_read(uint8_t const *message, int size, int from_datagram, int *effects);
+int network_rules_shield_effects_read(uint8_t const *message, int size, int from_datagram, int maximum,
+	int *effects);
 
 /* (a client) how far past a static target's bounding sphere the host's event
 on another copy of one reaches: NETWORK_RULES_STATIC_EVENT_REACH, and an area
@@ -239,6 +265,11 @@ machine, or a Delta one whose HELLO has not come); waiting, whether a HELLO
 may still come. 0: wait for it. A host of 34 or older sends every machine
 the older record at once. */
 int network_rules_host_settings_size(unsigned announce, unsigned delta_version, int waiting);
+/* (a host) whether a machine's HELLO could change the record it takes: a
+Delta machine says oldest or newer, and one below announce takes its own
+version's record, which may be another size or layout than announce's. 0:
+the record of announce is the one any machine takes, so none is waited for */
+int network_rules_host_hello_matters(unsigned announce, unsigned oldest);
 /* (a host) whether a machine's players report the damage a static target
 deals (a tripmine's going off; network version 34): an OpenCE machine of a
 host of 34 on does not, nor a Delta machine that takes 35's record from the
@@ -252,5 +283,164 @@ record's bytes but its last 4, then the further ones, then those 4 (its
 local data) */
 void network_rules_settings_extended_copy(uint8_t const *record, uint8_t const *extended, int offset, int length,
 	uint8_t *out);
+
+/* ---------- layouts: a host's version's facts, built in and from the table
+
+What this build reads of a host of a network version as data: the game
+settings record's size, the gametype's options' bytes in it (the record is
+its first 0x3320 bytes, the options, its 4 bytes of local data, and from a
+table's facts any bytes after them), the shield effects message's largest
+value, and the distributed message kinds such a host sends that a machine
+that does not know them drops. Built in: what versions 11 to
+DELTA_LEGACY_NEWEST (delta.h) are, and for a newer version the newest's. A
+signed legacy table's facts (delta.h's struct delta_layout_fact) extend a
+version past DELTA_LEGACY_NEWEST only, and only within these limits (the
+buffers every build has room for); a fact's field past them is not taken. */
+
+/* the gametype's options in the record: to 34, and from 35 */
+#define NETWORK_RULES_OPTIONS_SIZE 0x1C
+#define NETWORK_RULES_OPTIONS_EXTENDED_SIZE (NETWORK_RULES_OPTIONS_SIZE + NETWORK_RULES_EXTENDED_OPTIONS_SIZE)
+/* the record's bytes before the options */
+#define NETWORK_RULES_SETTINGS_HEAD_SIZE (NETWORK_RULES_SETTINGS_SIZE - 4 - NETWORK_RULES_OPTIONS_SIZE)
+/* how many bytes a table may add past 35's record (the options and the
+bytes after the local data together) */
+#define NETWORK_RULES_LAYOUT_GROWTH_MAXIMUM 64
+#define NETWORK_RULES_SETTINGS_MAXIMUM (NETWORK_RULES_SETTINGS_EXTENDED_SIZE + NETWORK_RULES_LAYOUT_GROWTH_MAXIMUM)
+/* the most the shield effects message's largest value may be raised to (a
+value this build has no look for is drawn as stock) */
+#define NETWORK_RULES_SHIELD_EFFECTS_LIMIT 15
+
+/* network version 40: the client's join request is longer, by a pass and a
+proof for OpenCE's own servers after the hardware id, which a host of 40 or
+later needs to read the request at all (an older host reads the first 0x70
+bytes and ignores the rest). This build never has a pass and sends zeros. */
+#define NETWORK_RULES_JOIN_REQUEST_VERSION 40
+#define NETWORK_RULES_JOIN_REQUEST_SIZE 0x70
+#define NETWORK_RULES_JOIN_REQUEST_EXTRA 234
+/* the most a table's fact may make it: the request, its version and type
+bytes well within a message (HALO_PORT_MAXIMUM_NETWORK_MESSAGE_SIZE) */
+#define NETWORK_RULES_JOIN_REQUEST_EXTRA_LIMIT 1024
+/* network version 41: the vote messages a machine of 41 sends (78 and 79
+laid out anew, 94 and 95 the map vote), none of which this build plays */
+#define NETWORK_RULES_VOTES_VERSION 41
+#define NETWORK_RULES_VOTE_REQUEST_KIND 78
+#define NETWORK_RULES_VOTE_STATUS_KIND 79
+#define NETWORK_RULES_MAP_VOTE_STATUS_KIND 94
+#define NETWORK_RULES_MAP_VOTE_CHOICE_KIND 95
+
+struct network_rules_layout
+{
+	/* the host's version (NETWORK_RULES_VERSION_UNKNOWN: not known) */
+	unsigned version;
+	/* the record's bytes (0 for a version not known: either built-in size)
+	and the options' bytes in it (0: by the record's size) */
+	int settings_size;
+	int options_size;
+	int shield_effects_maximum;
+	/* the kinds a machine that does not know them drops, a bit a kind */
+	uint8_t dropped[32];
+	/* the zero bytes a client sends after its join request's first
+	NETWORK_RULES_JOIN_REQUEST_SIZE to a host of the version (0: none) */
+	int join_request_extra;
+	/* how many of the table's facts' fields were taken, and how many were
+	past the limits and were not */
+	int learned;
+	int refused;
+};
+
+/* the built-in facts of a version */
+void network_rules_layout_built_in(unsigned version, struct network_rules_layout *layout);
+/* the zero bytes a client's join request carries after its first
+NETWORK_RULES_JOIN_REQUEST_SIZE to a host of the version (its layout's: built
+in, and past DELTA_LEGACY_NEWEST a signed table's facts): 234 from 40 on, none
+before and none to a host whose version is not known (a game joined by an
+invitation: an older host, a console's or the Xbox's, takes the short one) */
+int network_rules_join_request_extra(unsigned version);
+/* a table's facts (count of them, oldest first) applied to a layout from
+network_rules_layout_built_in: each fact of a version past DELTA_LEGACY_NEWEST,
+up to the layout's, in order; a size may only grow (the bytes after the local
+data never shrink), to the limits; the shield effects' largest value only
+rise, to NETWORK_RULES_SHIELD_EFFECTS_LIMIT; dropped kinds add; the join
+request's length past 0x70 is set (to NETWORK_RULES_JOIN_REQUEST_EXTRA_LIMIT,
+zeros alone) */
+void network_rules_layout_apply(struct network_rules_layout *layout, struct delta_layout_fact const *facts,
+	int count);
+/* where the table's facts come from (delta.c's delta_legacy_layouts, told
+at start; none: the built-in facts alone, as on a build without the table) */
+void network_rules_set_layout_source(int (*source)(struct delta_layout_fact *facts, int count));
+/* a version's layout: built in, and the table's facts applied */
+void network_rules_layout(unsigned version, struct network_rules_layout *layout);
+/* the newest version whose layout this build reads: DELTA_LEGACY_NEWEST, or
+the table's newest fact past it (a Delta client's HELLO says it) */
+unsigned network_rules_layout_newest(void);
+/* whether a layout says a host of it sends kind, a machine not knowing it
+dropping it */
+int network_rules_layout_drops(struct network_rules_layout const *layout, unsigned kind);
+
+/* the options' bytes in a record of total_size from a host of the version
+(of a version not known, by its size: 35's for the longer record) */
+int network_rules_settings_options_size(unsigned version, unsigned total_size);
+/* a record of a layout with options_size bytes of options (total_size bytes
+as the wire has it, past NETWORK_RULES_SETTINGS_SIZE) made the older layout
+in place: the 16 further option bytes 35 named into extended, the local data
+moved up after the first 0x1C, the rest zeros (bytes this build has no use
+for) */
+void network_rules_settings_fold(uint8_t *record, int total_size, int options_size, uint8_t *extended);
+/* (a host) the options' bytes of the record it sends a machine (as
+network_rules_host_settings_size: a version's) */
+int network_rules_host_settings_options(unsigned announce, unsigned delta_version);
+/* the bytes offset to offset + length of the record of a layout with
+options_size bytes of options made from the older one (record) and the 16
+further option bytes 35 named (extended): the older record's bytes but its
+last 4, the further ones, zeros for options this build has none of, the 4
+bytes of local data, then zeros */
+void network_rules_settings_layout_copy(uint8_t const *record, uint8_t const *extended, int options_size,
+	int offset, int length, uint8_t *out);
+
+/* ---------- a host's budget for a client machine's lobby messages */
+
+/* the lobby messages a client machine may send its host in a burst (its
+settings, its players' settings, a player added or removed), and how many
+more each second after it: what four players on one machine send changing
+their colors with a key held (a menu repeats a held key every 250
+milliseconds: ui_widget.c, event_manager.c), and a burst for joining */
+#define NETWORK_RULES_LOBBY_BURST 32
+#define NETWORK_RULES_LOBBY_PER_SECOND 16
+
+/* a machine's budget (zero: full, the next message its first) */
+struct network_rules_lobby_budget
+{
+	/* the messages it may still send, in thousandths */
+	uint32_t tokens;
+	/* (milliseconds) when tokens was last brought up to date */
+	uint32_t time;
+	/* whether it was started (time and tokens set) */
+	uint8_t started;
+};
+
+/* a budget as a machine has it when it joins */
+void network_rules_lobby_budget_reset(struct network_rules_lobby_budget *budget);
+/* whether a lobby message the machine sends at now (milliseconds, any
+clock that wraps at 2^32) is in its budget, which it takes from: 0 if it
+is over it (the message to drop) */
+int network_rules_lobby_budget_take(struct network_rules_lobby_budget *budget, uint32_t now);
+
+/* ---------- a host's limit on the machines of one address */
+
+/* the most a host's limit may be set to: a game's machines */
+#define NETWORK_RULES_ADDRESS_LIMIT_MAXIMUM 16
+
+/* whether an IPv4 address (host byte order: its first number the highest
+byte) is one the limit leaves alone, a local network's: 0 (unknown),
+loopback (127/8), the private ranges (10/8, 172.16/12, 192.168/16) and
+link-local (169.254/16). Carrier NAT's 100.64/10 is not: the players of an
+ISP's carrier NAT share a public address, and are counted by it */
+int network_rules_address_is_local(uint32_t address);
+
+/* whether a machine joining from address (host byte order) goes past the
+limit maximum (0 or less: no limit), the addresses of the count machines in
+the game already in others: 1 if maximum or more of them have its
+address, it not a local network's */
+int network_rules_address_full(uint32_t address, uint32_t const *others, int count, long maximum);
 
 #endif /* __NETWORK_RULES_H */

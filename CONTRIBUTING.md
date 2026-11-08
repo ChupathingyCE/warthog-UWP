@@ -44,23 +44,16 @@ Contributors are credited in the release notes.
 
 ## Pull requests
 
-- **Open them against `ChupathingyCE/warthog`'s `main`.** With the GitHub
-  CLI, run `gh repo set-default ChupathingyCE/warthog` once in your clone.
-- One change per pull request, with how you tested it: a devkit, a modified
-  retail console or xemu, and which build.
-- Console code stays in `port/<console>/`, and changes to shared code stay
-  behind the console's define (`HALO_XBOX_CONSOLE`), so the desktop builds
-  are unchanged.
-- The game protocol stays the PC builds': the console adapts to their
-  network version and layout, never the other way (docs/cross-play.md).
-- Nothing logs an IP address whole unless it is a LAN one: go through
-  `log_address`.
-- Commit messages, pull requests and issues are public, and they're posted
-  to the ChupathingyCE Discord.
+- **Open them against `ChupathingyCE/chupathingyce`'s `main`.**
+- One change per pull request, with how you tested it (which platforms you built and ran).
+- The shared game protocol stays as it is, so cross-play keeps working: don't change how games are joined or what's sent on the wire. New networked features go on Delta, Chupathingy's own channel, falling back silently when the other side doesn't speak it.
+- The 32-bit builds must stay byte-identical unless the change is meant for them: `tools/port_neutrality_check.py` checks it.
+- Every pull request builds each platform in its release configuration, and we merge it once that Build passes. Changes to documentation alone don't build. Pushes to `main` don't build either: the nightly checks it. Debug builds are made only for releases, nightlies and test builds.
+- Commit messages, pull requests and issues are public, and they're posted to the Chupathingy Discord.
 
 ## License
 
-Warthog is licensed under the GNU GPL, version 3 or later (`GPL-3.0-or-later`, [LICENSE](LICENSE)), with the console SDK permission in the README's [License](README.md#license) section. By opening a pull request, you agree that your contribution is under the same license and permission. Code shared with ChupathingyCE goes there first, under the same terms.
+Chupathingy is licensed under the GNU GPL, version 3 or later (`GPL-3.0-or-later`, [LICENSE](LICENSE)). By opening a pull request, you agree that your contribution is under the same license, with the console SDK permission in [docs/license.md](docs/license.md#console-sdk-permission), so that it can also be built into Warthog.
 
 - Changes to the files that stay CC0 (`docs/delta.md`, `port/linux/src/delta_wire.c`, `port/linux/src/delta_wire.h` and `port/linux/include/delta.h`) are under CC0 1.0, as those files are.
 - Code or assets from somewhere else must be under a license that works with the GPL (MIT, BSD, zlib, Apache-2.0, CC0, SIL OFL for fonts, and so on), credited, with the license beside them (`port/third_party` for code). Say where they come from in the pull request.

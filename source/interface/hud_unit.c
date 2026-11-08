@@ -744,7 +744,12 @@ void hud_render_damage_indicators(
 						_hud_anchor_center,
 						&corner,
 						clip,
+#ifdef HALO_CUSTOM_EDITION
+						/* port: at its group's high resolution scale */
+						scale * hud_bitmap_group_scale(bitmap_group_index),
+#else
 						scale,
+#endif
 						theta,
 						definition->color,
 						FALSE);
@@ -766,7 +771,12 @@ void hud_tick_shield(
 	long player_index,
 	real amount)
 {
-	short local_player_index = player_get(player_index)->local_player_index;
+	short local_player_index;
+
+	if (player_index == NONE)
+		return;
+
+	local_player_index = player_get(player_index)->local_player_index;
 
 	if (local_player_index != NONE)
 		get_hud_state(local_player_index)->last_shield_vitality -= amount;

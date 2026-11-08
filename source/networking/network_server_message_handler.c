@@ -269,6 +269,8 @@ symbols in this file:
 /* port/linux/game/network_distributed.c's */
 void network_distributed_handle_message(long machine_index, word const *message, word size);
 void network_distributed_handle_stream_message(long machine_index, word const *message, word size);
+/* (the host's budget for a client machine's lobby messages) */
+boolean network_distributed_lobby_message_allowed(long machine_index);
 
 /* ---------- constants */
 
@@ -847,15 +849,29 @@ come, so while this host speaks Delta and announces 35 or later a machine is
 sent no record until its HELLO or the handshake's window (4 s) is over; then
 the size is the machine's for as long as it is connected. Under 35 every
 machine takes the old record at once, as before. The further options are
-the defaults: this host plays none of OpenCE's own game types. */
+the defaults: this host plays none of OpenCE's own game types. A version
+past the ones this build knows has the layout a signed legacy table's facts
+give it (network_rules.h, "layouts"): options and bytes after the local data
+this build has no use for go as zeros. */
 int network_rules_host_settings_size(unsigned announce, unsigned delta_version, int waiting);
+int network_rules_host_settings_options(unsigned announce, unsigned delta_version);
+void network_rules_settings_layout_copy(unsigned char const *record, unsigned char const *extended, int options_size,
+	int offset, int length, unsigned char *out);
 int network_rules_host_static_damage_reported(unsigned announce, unsigned delta_version);
-void network_rules_settings_extended_copy(unsigned char const *record, unsigned char const *extended, int offset,
-	int length, unsigned char *out);
 void network_rules_extended_options_default(unsigned char *options);
 #ifdef HALO_GAME_BROWSER
-unsigned char delta_peer_advertised_flags(void);
+int delta_peer_hosting_delta(void);
+/* (the advertisement's game engine, as delta.h's DELTA_ADVERTISED_KIND_ENGINE
+says Slayer's) */
+typedef char advertised_kind_engine_is_slayer[game_engine_slayer == 2 ? 1 : -1];
 int delta_peer_game_machine_legacy_version(int machine_index);
+int delta_peer_advertised_old_layout(void);
+int network_rules_host_hello_matters(unsigned announce, unsigned oldest);
+#include "delta.h"
+#endif
+#if defined(HALO_GAME_BROWSER) || defined(HALO_CONSOLE_DELTA)
+/* port/linux/src/delta_compat.c's */
+int delta_compat_join_marked(unsigned short *name, int count);
 #endif
 
 enum
@@ -872,15 +888,23 @@ typedef char network_game_server_settings_size_assert[
 	HALO_PORT_WIRE_NETWORK_GAME_SIZE == NETWORK_GAME_SERVER_SETTINGS_SIZE ? 1 : -1];
 
 /* each client machine's record: the connection it is for, since when it is
-waited for, its size once known (0: not yet), and whether the record is owed
-it (it was held back: network_game_server_settings_frame sends it) */
+waited for, its size once known (0: not yet) and its options' bytes,
+whether the record is owed it (it was held back:
+network_game_server_settings_frame sends it) and whether its join request
+had the join mark (delta_compat.h: it will say HELLO) */
 static struct network_game_server_settings_machine
 {
 	struct network_connection *connection;
 	unsigned long since;
 	long size;
+	long options;
 	boolean owed;
+	boolean marked;
 } network_game_server_settings_machines[MAXIMUM_NETWORK_MACHINE_COUNT];
+
+/* the join mark of the join request being handled, for
+network_game_server_settings_machine_joined */
+static boolean network_game_server_join_marked;
 
 static long network_game_server_settings_slot(
 	struct network_game_server *server,
@@ -918,13 +942,19 @@ static void network_game_server_settings_machine_joined(
 	long slot = network_game_server_settings_slot(server, machine);
 
 	if (slot != NONE)
+	{
 		csmemset(&network_game_server_settings_machines[slot], 0, sizeof(network_game_server_settings_machines[slot]));
+		network_game_server_settings_machines[slot].connection = network_game_server_get_client_connection(machine);
+		network_game_server_settings_machines[slot].marked = network_game_server_join_marked;
+	}
 }
 
-/* the size of the record the machine takes, 0 while it is waited for */
-static long network_game_server_settings_size(
+/* the size of the record the machine takes, 0 while it is waited for (and
+its options' bytes in *options, if asked) */
+static long network_game_server_settings_layout(
 	struct network_game_server *server,
-	struct network_game_server_client_machine *machine)
+	struct network_game_server_client_machine *machine,
+	long *options)
 {
 	long slot = network_game_server_settings_slot(server, machine);
 	struct network_game_server_settings_machine *entry;
@@ -936,7 +966,11 @@ static long network_game_server_settings_size(
 	long machine_index = NONE;
 
 	if (slot == NONE)
+	{
+		if (options)
+			*options = network_rules_host_settings_options(announce, 0);
 		return network_rules_host_settings_size(announce, 0, FALSE);
+	}
 	entry = &network_game_server_settings_machines[slot];
 	if (entry->connection != connection)
 	{
@@ -944,7 +978,11 @@ static long network_game_server_settings_size(
 		entry->connection = connection;
 	}
 	if (entry->size)
+	{
+		if (options)
+			*options = entry->options;
 		return entry->size;
+	}
 	if (!entry->since)
 		entry->since = now ? now : 1;
 	/* (the host's own machine takes either: it joined by no advertisement) */
@@ -953,27 +991,47 @@ static long network_game_server_settings_size(
 		if (network_game_server_get_client_machine(server, machine, &machine_index))
 			delta_version = network_game_server_machine_delta_version(machine_index);
 #ifdef HALO_GAME_BROWSER
-		waiting = delta_peer_advertised_flags() != 0 &&
-			now - entry->since < NETWORK_GAME_SERVER_SETTINGS_HELLO_WAIT;
+		/* (a machine that marked its join will say HELLO; one that did not
+		is OpenCE's, or a Delta build from before the mark, waited for only
+		if a HELLO it may say could change its record: the oldest version a
+		Delta build reading this host's advertisement says, from the tag
+		on, takes the host's record unless the host announces newer) */
+		waiting = delta_peer_hosting_delta() &&
+			now - entry->since < NETWORK_GAME_SERVER_SETTINGS_HELLO_WAIT &&
+			(entry->marked || network_rules_host_hello_matters(announce,
+				delta_peer_advertised_old_layout() ? 0 : DELTA_TAG_OLDEST_LEGACY));
 #endif
 	}
 	entry->size = network_rules_host_settings_size(announce, delta_version, waiting);
+	entry->options = network_rules_host_settings_options(announce, delta_version);
+	if (options)
+		*options = entry->options;
 	if (entry->size && announce >= 35)
 	{
 		network_event("machine #%ld takes the game settings record of %ld bytes (this host's network version %u, "
-			"its HELLO's %u: 0 for none)", machine_index, entry->size, announce, delta_version);
+			"its HELLO's %u: 0 for none; join mark %s)", machine_index, entry->size, announce, delta_version,
+			entry->marked ? "yes" : "no");
 	}
 	return entry->size;
 }
 
+static long network_game_server_settings_size(
+	struct network_game_server *server,
+	struct network_game_server_client_machine *machine)
+{
+	return network_game_server_settings_layout(server, machine, NULL);
+}
+
 /* the pieces of the record (wire, of wire_size, as the network has it) to the
-machine, of size (13,136: with the further options in front of its last 4) */
+machine, of size (13,136: with the further options in front of its last 4)
+and its options' bytes */
 static boolean network_game_server_send_settings_pieces(
 	struct network_game_server *server,
 	struct network_game_server_client_machine *machine,
 	void const *wire,
 	long wire_size,
-	long size)
+	long size,
+	long options)
 {
 	struct message_server_game_settings_update message;
 	unsigned char further[NETWORK_GAME_SERVER_SETTINGS_EXTENDED_SIZE - NETWORK_GAME_SERVER_SETTINGS_SIZE];
@@ -995,8 +1053,8 @@ static boolean network_game_server_send_settings_pieces(
 		if (size == wire_size)
 			csmemcpy(message.data, (byte const *)wire + offset, message.length);
 		else
-			network_rules_settings_extended_copy((unsigned char const *)wire, further, (int)offset, (int)message.length,
-				message.data);
+			network_rules_settings_layout_copy((unsigned char const *)wire, further, (int)options, (int)offset,
+				(int)message.length, message.data);
 		encoded_message = create_network_game_message(_message_server_game_settings_update, &message, sizeof(message));
 		if (!encoded_message || !network_game_server_send_message_to_client_machine(server, machine, encoded_message))
 			return FALSE;
@@ -1010,7 +1068,8 @@ boolean network_game_server_send_game_settings_to_client_machine(
 	void const *game,
 	long game_size)
 {
-	long size = network_game_server_settings_size(server, machine);
+	long options = 0;
+	long size = network_game_server_settings_layout(server, machine, &options);
 	long slot;
 
 	/* (waited for: sent once its size is known) */
@@ -1024,7 +1083,7 @@ boolean network_game_server_send_game_settings_to_client_machine(
 	game = network_game_server_wire_game(game, &game_size);
 	if (game_size <= 0)
 		return FALSE;
-	return network_game_server_send_settings_pieces(server, machine, game, game_size, size);
+	return network_game_server_send_settings_pieces(server, machine, game, game_size, size, options);
 }
 
 /* port: each frame, the record to the machines it was held back from whose
@@ -1380,7 +1439,7 @@ boolean network_game_server_send_game_settings_to_all_machines(
 		struct network_game_server_client_machine *machine =
 			network_game_server_get_client_machine_at_index(server, machine_index);
 		struct network_connection *connection;
-		long size;
+		long size, options = 0;
 
 		if (!network_game_server_client_machine_is_joined_to_game(server, machine) ||
 			network_game_server_machine_is_loading_late(server, machine))
@@ -1390,13 +1449,13 @@ boolean network_game_server_send_game_settings_to_all_machines(
 		connection = network_game_server_get_client_connection(machine);
 		if (!connection || !network_connection_active(connection))
 			continue;
-		size = network_game_server_settings_size(server, machine);
+		size = network_game_server_settings_layout(server, machine, &options);
 		if (!size)
 		{
 			network_game_server_settings_machines[machine_index].owed = TRUE;
 			continue;
 		}
-		if (!network_game_server_send_settings_pieces(server, machine, wire, wire_size, size))
+		if (!network_game_server_send_settings_pieces(server, machine, wire, wire_size, size, options))
 		{
 			network_event(
 				"failed to send message_server_game_settings_update message to all machines");
@@ -1483,6 +1542,25 @@ boolean network_game_server_handle_client_message(
 				if (network_game_server_client_machine_is_joined_to_game(server, machine) ||
 					packet_type == _message_client_join_game_request)
 				{
+					/* port: a client machine's lobby messages (its settings, its
+					players' settings, a player added or removed), each of which
+					the host sends every machine the lobby again for, within a
+					budget a player in the menus never reaches: past it, dropped
+					(network_distributed.c logs it once). Not the host's own. */
+					if ((packet_type == _message_client_settings_request ||
+							packet_type == _message_client_player_settings_request ||
+							packet_type == _message_client_add_player_request_pregame ||
+							packet_type == _message_client_remove_player_request_pregame ||
+							packet_type == _message_client_add_player_request_ingame ||
+							packet_type == _message_client_remove_player_request_ingame) &&
+						!network_game_server_client_machine_is_local(server, machine))
+					{
+						long machine_index = NONE;
+
+						network_game_server_get_client_machine(server, machine, &machine_index);
+						if (!network_distributed_lobby_message_allowed(machine_index))
+							break;
+					}
 					switch (packet_type)
 					{
 						case _message_client_join_game_request:
@@ -2035,18 +2113,27 @@ static boolean network_game_server_handle_message_client_broadcast_game_search(
 			/* the native builds' network version and netcode (a client
 			refuses a host of another version, or of the lockstep netcode
 			older builds had: network_client_manager.c) */
+			/* (a game under way holds the number it is played by: a newer
+			one the legacy table proves is taken back in the lobby,
+			delta_legacy_hold) */
+			delta_legacy_hold(network_game_server_get_state(server, NULL) != _network_game_server_state_pregame ||
+				network_game_server_game_is_loading(server));
 			advertisement.reserved[HALO_PORT_ADVERTISED_VERSION_OFFSET] = (byte)(delta_legacy_announce() & 0xFF);
 			advertisement.reserved[HALO_PORT_ADVERTISED_VERSION_OFFSET + 1] = (byte)(delta_legacy_announce() >> 8);
 			advertisement.reserved[HALO_PORT_ADVERTISED_FLAGS_OFFSET] =
 				HALO_PORT_ADVERTISED_DISTRIBUTED_FLAG;
 #ifdef HALO_GAME_BROWSER
-			/* (and Delta Peer's flag, while this host speaks it, with the
-			game wire it plays after the flags: OpenCE's machines ignore
-			both; port/linux/src/delta_peer.h) */
+			/* (and a dedicated server's flag, version 39's, which released
+			Delta clients read as Delta's; the game's kind, 0; and while this
+			host speaks Delta Peer, the Delta tag at the reserved bytes' tail,
+			which OpenCE's machines ignore, and on a dedicated server, in a
+			game that is not Slayer, the old layout for released clients:
+			port/linux/src/delta_peer.h) */
 			{ unsigned char delta_peer_advertised_flags(void);
-			  void delta_peer_advertised_wire(unsigned char *reserved, int size);
+			  void delta_peer_advertised_wire(unsigned char *reserved, int size, int engine);
 			  advertisement.reserved[HALO_PORT_ADVERTISED_FLAGS_OFFSET] |= delta_peer_advertised_flags();
-			  delta_peer_advertised_wire(advertisement.reserved, (int)sizeof(advertisement.reserved)); }
+			  delta_peer_advertised_wire(advertisement.reserved, (int)sizeof(advertisement.reserved),
+				  (int)game->variant.game_engine_index); }
 #endif
 			if (network_game_server_get_state(server, NULL) != _network_game_server_state_pregame ||
 				network_game_server_game_is_loading(server))
@@ -2196,6 +2283,10 @@ static boolean network_game_server_handle_message_client_join_game_request(
 		short packet_type = _message_client_join_game_request;
 		short packet_version = NETWORK_GAME_MESSAGE_VERSION;
 
+		/* (port: the request of 0x70 bytes, or OpenCE's of 40 on, 234 bytes
+		longer: the decoder reads the first 0x70 and leaves the rest, a pass
+		and a proof for OpenCE's own servers, which this host never reads,
+		logs or keeps) */
 		message_size -= sizeof(word);
 		if (network_game_server_client_machine_is_joined_to_game(server, server_client_machine))
 		{
@@ -2227,6 +2318,12 @@ static boolean network_game_server_handle_message_client_join_game_request(
 				hardware_id[sizeof(join_game_request.hardware_id)] = 0;
 				network_game_server_set_machine_hardware_id(server_client_machine, hardware_id);
 			}
+			/* port: whether it has the join mark (delta_compat.h), which
+			then goes: nothing past the name's end is kept */
+#if defined(HALO_GAME_BROWSER) || defined(HALO_CONSOLE_DELTA)
+			network_game_server_join_marked = (boolean)delta_compat_join_marked(
+				(unsigned short *)join_game_request.machine_name, MAXIMUM_MACHINE_NAME_LENGTH);
+#endif
 			/* (the name comes from the wire, and need not end, nor be text
 			that draws: kept to what does; then in ASCII, for the log) */
 			network_game_server_clean_name(join_game_request.machine_name, MAXIMUM_MACHINE_NAME_LENGTH, L"Machine");

@@ -6,6 +6,9 @@
     "pthread"
   ],
   "frameworks": [
-    "OpenGL"
+    "OpenGL",
+    "CoreGraphics",
+    "CoreFoundation",
+    "CoreServices"
   ]
 }
