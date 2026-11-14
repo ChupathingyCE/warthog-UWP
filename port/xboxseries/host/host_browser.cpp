@@ -200,6 +200,17 @@ extern "C" void posix_browser_download_close(int download) {
     ReleaseSRWLockExclusive(&download_lock);
 }
 
+extern "C" void posix_browser_download_deadline(int download, int milliseconds) {
+    (void)download;
+    (void)milliseconds;
+}
+
+extern "C" void *posix_browser_certificates(void) { return nullptr; }
+
+extern "C" int posix_browser_device_key(const char *path, unsigned char *key, int size) {
+    return posix_browser_private_key(path, key, size);
+}
+
 extern "C" void posix_browser_lock(void) {}
 
 extern "C" void posix_browser_unlock(void) {}

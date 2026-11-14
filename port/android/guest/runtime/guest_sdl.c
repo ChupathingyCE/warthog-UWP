@@ -13,7 +13,9 @@ type that carries no pointer, which covers all the platform layer reads.
 /* before SDL: musl's alloca.h must come first */
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
 #include <time.h>
+#include <sys/stat.h>
 #include <SDL3/SDL.h>
 
 #include "guest_host.h"
@@ -55,6 +57,46 @@ SDL_Scancode SDL_GetScancodeFromName(const char *name)
 Uint64 SDL_GetTicks(void)
 {
 	return (Uint64)host_sdl_ticks();
+}
+
+Uint64 SDL_GetPerformanceCounter(void)
+{
+	struct timespec now;
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	return (Uint64)now.tv_sec * 1000000000ULL + (Uint64)now.tv_nsec;
+}
+
+Uint64 SDL_GetPerformanceFrequency(void)
+{
+	return 1000000000ULL;
+}
+
+void *SDL_LoadFile(const char *file, size_t *size)
+{
+	FILE *input = fopen(file, "rb");
+	long length;
+	unsigned char *contents;
+
+	if (!input)
+		return NULL;
+	if (fseek(input, 0, SEEK_END) != 0 || (length = ftell(input)) < 0 || fseek(input, 0, SEEK_SET) != 0)
+	{
+		fclose(input);
+		return NULL;
+	}
+	contents = malloc((size_t)length + 1);
+	if (!contents || fread(contents, 1, (size_t)length, input) != (size_t)length)
+	{
+		free(contents);
+		fclose(input);
+		return NULL;
+	}
+	fclose(input);
+	contents[length] = 0;
+	if (size)
+		*size = (size_t)length;
+	return contents;
 }
 
 SDL_ThreadID SDL_GetCurrentThreadID(void)
@@ -154,6 +196,12 @@ SDL_Window *SDL_CreateWindow(const char *title, int width, int height, SDL_Windo
 {
 	return (SDL_Window *)host_sdl_create_window(title, width, height, (long long)flags);
 }
+#ifdef HALO_XBOX_UWP
+void SDL_DestroyWindow(SDL_Window *window)
+{
+	host_sdl_destroy_window((unsigned int)window);
+}
+#endif
 
 bool SDL_GetWindowSizeInPixels(SDL_Window *window, int *width, int *height)
 {
@@ -181,6 +229,13 @@ SDL_GLContext SDL_GL_CreateContext(SDL_Window *window)
 {
 	return (SDL_GLContext)host_sdl_gl_create_context((unsigned int)window);
 }
+#ifdef HALO_XBOX_UWP
+bool SDL_GL_DestroyContext(SDL_GLContext context)
+{
+	host_sdl_gl_destroy_context((unsigned int)context);
+	return true;
+}
+#endif
 
 bool SDL_GL_MakeCurrent(SDL_Window *window, SDL_GLContext context)
 {
@@ -277,6 +332,20 @@ SDL_GamepadType SDL_GetGamepadType(SDL_Gamepad *gamepad)
 {
 	return (SDL_GamepadType)host_sdl_gamepad_type((unsigned int)gamepad);
 }
+#ifdef HALO_XBOX_UWP
+Uint16 SDL_GetGamepadVendor(SDL_Gamepad *gamepad)
+{
+	return (Uint16)host_sdl_gamepad_vendor((unsigned int)gamepad);
+}
+Uint16 SDL_GetGamepadProduct(SDL_Gamepad *gamepad)
+{
+	return (Uint16)host_sdl_gamepad_product((unsigned int)gamepad);
+}
+SDL_JoystickID SDL_GetGamepadID(SDL_Gamepad *gamepad)
+{
+	return (SDL_JoystickID)host_sdl_gamepad_id((unsigned int)gamepad);
+}
+#endif
 
 bool SDL_RumbleGamepad(SDL_Gamepad *gamepad, Uint16 low, Uint16 high, Uint32 milliseconds)
 {
@@ -316,7 +385,11 @@ SDL_AudioDeviceID SDL_GetAudioStreamDevice(SDL_AudioStream *stream)
 
 void SDL_DestroyAudioStream(SDL_AudioStream *stream)
 {
+#ifdef HALO_XBOX_UWP
+	host_sdl_destroy_audio_stream((unsigned int)stream);
+#else
 	(void)stream;
+#endif
 }
 
 SDL_AudioStream *SDL_OpenAudioDeviceStream(SDL_AudioDeviceID device, const SDL_AudioSpec *spec,
@@ -335,3 +408,107 @@ bool SDL_ResumeAudioStreamDevice(SDL_AudioStream *stream)
 {
 	return host_sdl_resume_audio_stream_device((unsigned int)stream) != 0;
 }
+
+#ifdef HALO_XBOX_UWP
+SDL_InitFlags SDL_WasInit(SDL_InitFlags flags)
+{
+	return (SDL_InitFlags)host_sdl_was_init(flags);
+}
+
+bool SDL_InitSubSystem(SDL_InitFlags flags)
+{
+	return host_sdl_init(flags) != 0;
+}
+
+SDL_AudioDeviceID *SDL_GetAudioRecordingDevices(int *count)
+{
+	return SDL_GetAudioPlaybackDevices(count);
+}
+
+int SDL_GetAudioStreamData(SDL_AudioStream *stream, void *data, int length)
+{
+	return host_sdl_get_audio_stream_data((unsigned int)stream, data, length);
+}
+
+int SDL_GetAudioStreamAvailable(SDL_AudioStream *stream)
+{
+	return host_sdl_get_audio_stream_available((unsigned int)stream);
+}
+
+bool SDL_ClearAudioStream(SDL_AudioStream *stream)
+{
+	return host_sdl_clear_audio_stream((unsigned int)stream) != 0;
+}
+
+bool SDL_PauseAudioStreamDevice(SDL_AudioStream *stream)
+{
+	return host_sdl_pause_audio_stream_device((unsigned int)stream) != 0;
+}
+#endif
+
+#ifdef HALO_XBOX_UWP
+void SDL_SetLogOutputFunction(SDL_LogOutputFunction callback, void *userdata)
+{
+	(void)callback;
+	(void)userdata;
+}
+
+void SDL_SetLogPriority(int category, SDL_LogPriority priority)
+{
+	(void)category;
+	(void)priority;
+}
+
+SDL_PropertiesID SDL_GetWindowProperties(SDL_Window *window)
+{
+	(void)window;
+	return 0;
+}
+
+bool SDL_GetBooleanProperty(SDL_PropertiesID props, const char *name, bool default_value)
+{
+	(void)props;
+	(void)name;
+	return default_value;
+}
+
+float SDL_GetFloatProperty(SDL_PropertiesID props, const char *name, float default_value)
+{
+	(void)props;
+	(void)name;
+	return default_value;
+}
+
+int SDL_GetVersion(void) { return SDL_VERSION; }
+const char *SDL_GetCurrentVideoDriver(void) { return "windows"; }
+const char *SDL_getenv(const char *name) { return getenv(name); }
+
+bool SDL_GetPathInfo(const char *path, SDL_PathInfo *info)
+{
+	struct stat status;
+
+	if (stat(path, &status) != 0)
+		return false;
+	if (info)
+	{
+		memset(info, 0, sizeof(*info));
+		info->type = S_ISREG(status.st_mode) ? SDL_PATHTYPE_FILE :
+			S_ISDIR(status.st_mode) ? SDL_PATHTYPE_DIRECTORY : SDL_PATHTYPE_OTHER;
+		info->size = (Uint64)status.st_size;
+		info->modify_time = (SDL_Time)status.st_mtime * 1000000000;
+		info->create_time = info->modify_time;
+		info->access_time = (SDL_Time)status.st_atime * 1000000000;
+	}
+	return true;
+}
+
+char **SDL_GlobDirectory(const char *path, const char *pattern, SDL_GlobFlags flags, int *count)
+{
+	(void)path;
+	(void)pattern;
+	(void)flags;
+	if (count)
+		*count = 0;
+	return NULL;
+}
+#endif

@@ -92,6 +92,8 @@ static void print_usage(FILE *stream)
 		"HALO_PROBE=<invite> reads the game an invite leads to, prints it and exits.\n"
 		"\n"
 		"  --version  prints the version\n"
+		"  --workshop-get <id>  downloads an MCC Workshop item once the server runs\n"
+		"             (link Steam first: sv_steam_link)\n"
 		"  --help     prints this\n"
 #ifdef _WIN32
 		"  --install-service [name]    makes a Windows service of this server, with the\n"
@@ -289,6 +291,22 @@ static void server_arguments(void)
 			continue;
 		}
 #endif
+		/* (a Workshop item fetched once the server runs: sv_workshop_get's, by
+		the environment the game's side reads, HALO_WORKSHOP_GET) */
+		if (!strcmp(argument, "--workshop-get"))
+		{
+			char id[64] = "", list[1024];
+			const char *before = getenv("HALO_WORKSHOP_GET");
+
+			posix_command_line_argument(++index, id, sizeof(id));
+			snprintf(list, sizeof(list), "%s%s%s", before ? before : "", before && before[0] ? "," : "", id);
+#ifdef _WIN32
+			_putenv_s("HALO_WORKSHOP_GET", list);
+#else
+			setenv("HALO_WORKSHOP_GET", list, 1);
+#endif
+			continue;
+		}
 		if (!strcmp(argument, "--version") || !strcmp(argument, "-v"))
 		{
 			print_version();
@@ -419,6 +437,19 @@ void platform_video_drawable_size(int *width, int *height)
 {
 	*width = 640;
 	*height = 480;
+}
+
+/* (display.hdr's: the server has no display, and no window) */
+BOOL platform_video_hdr(float *sdr_white, float *headroom)
+{
+	*sdr_white = 1.0f;
+	*headroom = 1.0f;
+	return FALSE;
+}
+
+BOOL platform_video_float_window(void)
+{
+	return FALSE;
 }
 
 void platform_video_window_size(int *width, int *height)

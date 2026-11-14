@@ -30,12 +30,19 @@ static uint32_t handle_new(int type, void *object) {
 static void *handle_get(uint32_t value, int type) {
     return value && value < HANDLE_COUNT && handles[value].type == type ? handles[value].object : NULL;
 }
+static void handle_free(uint32_t value, int type) {
+    if (!value || value >= HANDLE_COUNT) return;
+    AcquireSRWLockExclusive(&handle_lock);
+    if (handles[value].type == type) { handles[value].type = HANDLE_FREE; handles[value].object = NULL; }
+    ReleaseSRWLockExclusive(&handle_lock);
+}
 
 int GUEST_ABI host_sdl_init(uint32_t flags) {
     int result = SDL_Init((SDL_InitFlags)flags);
     if (!result) host_logf(HOST_LOG_ERROR, "SDL_Init failed: %s", SDL_GetError());
     return result;
 }
+uint32_t GUEST_ABI host_sdl_was_init(uint32_t flags) { return SDL_WasInit((SDL_InitFlags)flags); }
 int GUEST_ABI host_sdl_set_hint(const char *name, const char *value) { return SDL_SetHint(name, value); }
 void GUEST_ABI host_sdl_get_error(char *buffer, uint32_t size) {
     if (size) SDL_strlcpy(buffer, SDL_GetError(), size);
@@ -51,6 +58,10 @@ uint32_t GUEST_ABI host_sdl_create_window(const char *title, int width, int heig
     uint32_t result = handle_new(HANDLE_WINDOW, SDL_CreateWindow(title, width, height, (SDL_WindowFlags)flags));
     if (!result) host_logf(HOST_LOG_ERROR, "SDL_CreateWindow failed: %s", SDL_GetError());
     return result;
+}
+void GUEST_ABI host_sdl_destroy_window(uint32_t window) {
+    SDL_Window *object = (SDL_Window *)handle_get(window, HANDLE_WINDOW);
+    if (object) { SDL_DestroyWindow(object); handle_free(window, HANDLE_WINDOW); }
 }
 void GUEST_ABI host_sdl_window_size_in_pixels(uint32_t window, int *width, int *height) {
     (void)window;
@@ -68,6 +79,10 @@ uint32_t GUEST_ABI host_sdl_gl_create_context(uint32_t window) {
     uint32_t result = object ? handle_new(HANDLE_CONTEXT, SDL_GL_CreateContext(object)) : 0;
     if (!result) host_logf(HOST_LOG_ERROR, "SDL_GL_CreateContext failed: %s", SDL_GetError());
     return result;
+}
+void GUEST_ABI host_sdl_gl_destroy_context(uint32_t context) {
+    SDL_GLContext object = handle_get(context, HANDLE_CONTEXT);
+    if (object) { SDL_GL_DestroyContext(object); handle_free(context, HANDLE_CONTEXT); }
 }
 int GUEST_ABI host_sdl_gl_make_current(uint32_t window, uint32_t context) {
     return SDL_GL_MakeCurrent((SDL_Window *)handle_get(window, HANDLE_WINDOW), handle_get(context, HANDLE_CONTEXT));
@@ -118,6 +133,18 @@ int GUEST_ABI host_sdl_gamepad_button(uint32_t gamepad, int button) {
 int GUEST_ABI host_sdl_gamepad_type(uint32_t gamepad) {
     SDL_Gamepad *object = (SDL_Gamepad *)handle_get(gamepad, HANDLE_GAMEPAD);
     return object ? (int)SDL_GetGamepadType(object) : (int)SDL_GAMEPAD_TYPE_UNKNOWN;
+}
+int GUEST_ABI host_sdl_gamepad_vendor(uint32_t gamepad) {
+    SDL_Gamepad *object = (SDL_Gamepad *)handle_get(gamepad, HANDLE_GAMEPAD);
+    return object ? SDL_GetGamepadVendor(object) : 0;
+}
+int GUEST_ABI host_sdl_gamepad_product(uint32_t gamepad) {
+    SDL_Gamepad *object = (SDL_Gamepad *)handle_get(gamepad, HANDLE_GAMEPAD);
+    return object ? SDL_GetGamepadProduct(object) : 0;
+}
+uint32_t GUEST_ABI host_sdl_gamepad_id(uint32_t gamepad) {
+    SDL_Gamepad *object = (SDL_Gamepad *)handle_get(gamepad, HANDLE_GAMEPAD);
+    return object ? SDL_GetGamepadID(object) : 0;
 }
 int GUEST_ABI host_sdl_rumble_gamepad(uint32_t gamepad, uint32_t low, uint32_t high, uint32_t ms) {
     SDL_Gamepad *object = (SDL_Gamepad *)handle_get(gamepad, HANDLE_GAMEPAD);
@@ -194,6 +221,30 @@ int GUEST_ABI host_sdl_put_audio_stream_data(uint32_t stream, const void *data, 
 int GUEST_ABI host_sdl_resume_audio_stream_device(uint32_t stream) {
     struct audio_binding *binding = (struct audio_binding *)handle_get(stream, HANDLE_AUDIO);
     return binding ? SDL_ResumeAudioStreamDevice(binding->stream) : 0;
+}
+int GUEST_ABI host_sdl_get_audio_stream_data(uint32_t stream, void *data, int length) {
+    struct audio_binding *binding = (struct audio_binding *)handle_get(stream, HANDLE_AUDIO);
+    return binding ? SDL_GetAudioStreamData(binding->stream, data, length) : -1;
+}
+int GUEST_ABI host_sdl_get_audio_stream_available(uint32_t stream) {
+    struct audio_binding *binding = (struct audio_binding *)handle_get(stream, HANDLE_AUDIO);
+    return binding ? SDL_GetAudioStreamAvailable(binding->stream) : -1;
+}
+int GUEST_ABI host_sdl_clear_audio_stream(uint32_t stream) {
+    struct audio_binding *binding = (struct audio_binding *)handle_get(stream, HANDLE_AUDIO);
+    return binding ? SDL_ClearAudioStream(binding->stream) : 0;
+}
+int GUEST_ABI host_sdl_pause_audio_stream_device(uint32_t stream) {
+    struct audio_binding *binding = (struct audio_binding *)handle_get(stream, HANDLE_AUDIO);
+    return binding ? SDL_PauseAudioStreamDevice(binding->stream) : 0;
+}
+void GUEST_ABI host_sdl_destroy_audio_stream(uint32_t stream) {
+    struct audio_binding *binding = (struct audio_binding *)handle_get(stream, HANDLE_AUDIO);
+    if (!binding) return;
+    SDL_DestroyAudioStream(binding->stream);
+    handle_free(stream, HANDLE_AUDIO);
+    free(binding->buffer);
+    free(binding);
 }
 
 int GUEST_ABI host_sdl_set_clipboard_text(const char *text) { return SDL_SetClipboardText(text); }

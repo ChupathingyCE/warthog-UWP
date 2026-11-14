@@ -1184,6 +1184,9 @@ static void cache_copy_issue_read(
 	OVERLAPPED *overlapped;
 	long error;
 	BOOL issued;
+#ifndef HALO_CONSOLE_IO_RETRY_FOREVER
+	unsigned long first_try;
+#endif
 
 	decompressor_timer_start(_decompressor_timer_read_file);
 
@@ -1206,6 +1209,12 @@ static void cache_copy_issue_read(
 
 	QueryPerformanceCounter(&self->overlapped_timer_starts[overlapped_index]);
 
+	/* port: a system short of resources is waited for 5 seconds at most (the
+	original Xbox's for as long as it takes: HALO_CONSOLE_IO_RETRY_FOREVER)
+	(cache_files_windows.c's CACHED_MAP_ISSUE_RETRY_MILLISECONDS, #1149) */
+#ifndef HALO_CONSOLE_IO_RETRY_FOREVER
+	first_try = GetTickCount();
+#endif
 	do
 	{
 		SleepEx(0, TRUE);
@@ -1214,6 +1223,9 @@ static void cache_copy_issue_read(
 		error = GetLastError();
 	}
 	while (!issued &&
+#ifndef HALO_CONSOLE_IO_RETRY_FOREVER
+		GetTickCount() - first_try < 5000 &&
+#endif
 		(error == ERROR_INVALID_USER_BUFFER || error == ERROR_NOT_ENOUGH_MEMORY ||
 			error == ERROR_NO_SYSTEM_RESOURCES));
 
@@ -1244,6 +1256,9 @@ static void cache_copy_issue_write(
 	OVERLAPPED *overlapped;
 	long error;
 	BOOL issued;
+#ifndef HALO_CONSOLE_IO_RETRY_FOREVER
+	unsigned long first_try;
+#endif
 
 	decompressor_timer_start(_decompressor_timer_write_file);
 
@@ -1267,6 +1282,12 @@ static void cache_copy_issue_write(
 
 	QueryPerformanceCounter(&self->overlapped_timer_starts[overlapped_index]);
 
+	/* port: a system short of resources is waited for 5 seconds at most (the
+	original Xbox's for as long as it takes: HALO_CONSOLE_IO_RETRY_FOREVER)
+	(cache_files_windows.c's CACHED_MAP_ISSUE_RETRY_MILLISECONDS, #1149) */
+#ifndef HALO_CONSOLE_IO_RETRY_FOREVER
+	first_try = GetTickCount();
+#endif
 	do
 	{
 		SleepEx(0, TRUE);
@@ -1275,6 +1296,9 @@ static void cache_copy_issue_write(
 		error = GetLastError();
 	}
 	while (!issued &&
+#ifndef HALO_CONSOLE_IO_RETRY_FOREVER
+		GetTickCount() - first_try < 5000 &&
+#endif
 		(error == ERROR_INVALID_USER_BUFFER || error == ERROR_NOT_ENOUGH_MEMORY ||
 			error == ERROR_NO_SYSTEM_RESOURCES));
 
@@ -1665,10 +1689,9 @@ static void cache_copy_run_decompression(
 		if (zlib_result == Z_STREAM_END &&
 			zlib_stream->total_out != (uLong)(self->header.size - sizeof(self->header)))
 		{
-			match_vassert(
-				"c:\\halo\\SOURCE\\cache\\cache_files_decompress_windows.c",
-				1248,
-				FALSE,
+			/* port: logged, not asserted: a damaged map file is refused
+			(game_precache_new_map_refusable), where the Xbox's stopped */
+			error(_error_silent, "%s",
 				csprintf(
 					decompressor_globals.message,
 					"decompression ended after %lu of %ld bytes",
@@ -1697,10 +1720,8 @@ static void cache_copy_run_decompression(
 			if (cache_copy_stop_requested())
 				break;
 
-			match_vassert(
-				"c:\\halo\\SOURCE\\cache\\cache_files_decompress_windows.c",
-				1248,
-				FALSE,
+			/* port: (logged, not asserted: as above) */
+			error(_error_silent, "%s",
 				csprintf(
 					decompressor_globals.message,
 					"decompression fucked up with error code (%d), msg '%s'",

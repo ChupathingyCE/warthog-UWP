@@ -13,9 +13,9 @@ from .android_build import (EXPAT_DIR, EXPAT_SOURCES, KCP_DIR, MONOCYPHER_DIR,
                             ZLIB_SOURCES, _musl_sources,
                             fetch_third_party)
 from .embed_assets import hud_assets_build, hud_configure_inputs, ui_fonts_build
-from .linux_build import (LINUX_PROFILE, XDK_INCLUDE, compile_launcher,
+from .linux_build import (LINUX_PROFILE, OPUS_DIR, XDK_INCLUDE, compile_launcher,
                           game_defines_and_includes, game_sources,
-                          musl_math_sources, updater_defines, game_browser_defines,
+                          musl_math_sources, opus_cflags, opus_sources, updater_defines, game_browser_defines,
                           pgo_mode, pgo_profile,
                           profile_use_flags, xdk_headers)
 from .ninja_syntax import Writer
@@ -149,6 +149,7 @@ def generate_uwp_build(n: Writer, sln: Any) -> None:
         "-DHALO_CUSTOM_EDITION=1", "-DHALO_MAP_LIST=1", *game_browser_defines(sln),
         "-DHALO_GUEST_IMAGE_BASE=0x70000000u",
         "-DHALO_XBOX_UWP=1", "-DHALO_DELTA_PLATFORM=_delta_platform_xbox_uwp",
+        "-DHALO_CONSOLE_NO_STUBBS=1", "-DHALO_MCC=0",
         "-nostdinc", "-fshort-wchar",
         "-fno-stack-protector", "-fno-unwind-tables",
         "-fno-asynchronous-unwind-tables", "-femulated-tls",
@@ -244,6 +245,7 @@ def generate_uwp_build(n: Writer, sln: Any) -> None:
         f"-I{LINUX_DIR}/src", f"-I{LINUX_DIR}/include",
         f"-I{ANDROID_DIR}/guest/runtime", f"-I{ANDROID_DIR}/include",
         f"-I{TOML_DIR}", f"-I{EXPAT_DIR}", f"-I{KCP_DIR}", f"-I{MONOCYPHER_DIR}",
+        f"-I{OPUS_DIR}/include",
         f"-I{ZLIB_DIR}", "-Iport/third_party/qrcodegen", "-Iport/third_party/stb",
         "-Isource -Isource/cseries", f"-I{SDL_DIR}/include", f"-I{gles}",
         *libc_includes, f"-idirafter {XDK_INCLUDE}",
@@ -276,6 +278,9 @@ def generate_uwp_build(n: Writer, sln: Any) -> None:
     ])
     for source in musl_math_sources():
         objects.append(guest_object(source, math_cflags))
+
+    for source in opus_sources():
+        objects.append(guest_object(source, " ".join([opus_cflags(guest_abi), "-U__SSE__", *libc_includes])))
 
     runtime_internal = " ".join([
         guest_abi, "-std=c99", "-ffreestanding", "-fno-common",
