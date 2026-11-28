@@ -93,6 +93,8 @@ void chat_host_set(int mode, int filter);
 void chat_host_set_cooldown(int seconds);
 void chat_host_set_legacy(int legacy);
 void chat_host_set_welcome(char const *text);
+void chat_host_set_opence_welcome(int on, char const *text);
+char const *chat_host_opence_welcome_text(void);
 #endif
 /* (team changes', port/linux/game/team_change.h: 0 off, 1 balanced, 2 allow) */
 void team_change_host_set(int policy, int margin);
@@ -100,6 +102,7 @@ void team_change_host_set(int policy, int margin);
 void host_rules_set_player_names(boolean allowed);
 void host_rules_set_follow_camera(boolean allowed);
 void host_rules_set_late_join_hold(boolean wait);
+void host_rules_set_air_turn_aim(boolean fixed);
 #ifdef HALO_SERVER
 /* (the shared ban lists', server_bans.h) */
 void server_bans_set_sharing(int sharing);
@@ -449,9 +452,9 @@ static void initialize(
 		dedicated.minimum_players = 1;
 	if (dedicated.minimum_players > HALO_PORT_MAXIMUM_NETWORK_PLAYERS)
 		dedicated.minimum_players = HALO_PORT_MAXIMUM_NETWORK_PLAYERS;
-	/* (12 unless set) */
+	/* (16 unless set: retail's system link and Halo PC's most) */
 	dedicated.maximum_players = setting_number("HALO_DEDICATED_MAXIMUM_PLAYERS", &settings,
-		SERVER_SETTING_MAXIMUM_PLAYERS, 12);
+		SERVER_SETTING_MAXIMUM_PLAYERS, 16);
 	if (dedicated.maximum_players > HALO_PORT_MAXIMUM_NETWORK_PLAYERS)
 		dedicated.maximum_players = HALO_PORT_MAXIMUM_NETWORK_PLAYERS;
 	if (dedicated.maximum_players < dedicated.minimum_players)
@@ -567,6 +570,22 @@ static void initialize(
 		if (welcome && welcome[0])
 			error(_error_silent, "dedicated: a welcome message for each Chupathingy player");
 	}
+	/* the line each OpenCE player gets that this is a Chupathingy server: off
+	unless set, its text the built-in one unless set */
+	{
+		char const *text = getenv("HALO_DEDICATED_OPENCE_WELCOME_TEXT");
+		boolean on = setting_flag("HALO_DEDICATED_OPENCE_WELCOME", &settings, SERVER_SETTING_OPENCE_WELCOME, FALSE);
+
+		if ((!text || !text[0]) && settings.set[SERVER_SETTING_OPENCE_WELCOME_TEXT])
+			text = settings.opence_welcome_text;
+		chat_host_set_opence_welcome(on, text);
+		if (text && text[0] && strcmp(text, chat_host_opence_welcome_text()))
+			error(_error_silent, "dedicated: HALO_DEDICATED_OPENCE_WELCOME_TEXT is not 1 to 63 characters of printable "
+				"ASCII without |: the built-in line");
+		if (on)
+			error(_error_silent, "dedicated: OpenCE players told this is a Chupathingy server: %s",
+				chat_host_opence_welcome_text());
+	}
 #endif
 	/* players changing teams during a game: off (the Xbox's) unless set;
 	the environment's as a word or a number */
@@ -662,6 +681,20 @@ static void initialize(
 		host_rules_set_late_join_hold(on);
 		if (on)
 			error(_error_silent, "dedicated: players who join a game in progress wait for the next game");
+	}
+	/* shots fired while turned in mid-air (the 180 glitch): the Xbox's
+	unless true, 1, yes or on */
+	{
+		char const *fix = getenv("HALO_DEDICATED_AIR_TURN_AIM");
+		boolean on;
+
+		if (fix && fix[0])
+			on = !_stricmp(fix, "true") || !strcmp(fix, "1") || !_stricmp(fix, "yes") || !_stricmp(fix, "on");
+		else
+			on = settings.set[SERVER_SETTING_AIR_TURN_AIM] && settings.values[SERVER_SETTING_AIR_TURN_AIM];
+		host_rules_set_air_turn_aim(on);
+		if (on)
+			error(_error_silent, "dedicated: shots fired while turned in mid-air go where the player aims");
 	}
 #ifdef HALO_SERVER
 	{
@@ -1096,6 +1129,8 @@ static boolean set_entry(
 	for the same variant) */
 	player_ui_set_game_variant(&variant);
 	player_ui_set_game_variant_options(&options);
+	/* (and its further options, the game modes layer's: docs/modes.md) */
+	player_ui_set_game_mode_options(server_gametype_resolved_modes());
 	network_game_server_change_game_variant(server, &variant);
 	dedicated.entry_teams = variant.universal_variant.teams ? TRUE : FALSE;
 	if (!dedicated.chosen_playing)

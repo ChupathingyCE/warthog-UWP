@@ -348,32 +348,57 @@ static void dot_input(struct xgpu_text *text, const DWORD *state, int stage)
 #define SHADER_VERSION ""
 #endif
 
+/* (xgpu.h) */
+BOOL nv2a_pixel_shader_lod_bias;
+
 static void sample(struct xgpu_text *text, const struct nv2a_pixel_shader_key *key, int stage, const char *coordinates)
 {
 	switch (key->sampler_type[stage])
 	{
 	case _xgpu_sampler_3d:
-		xgpu_text_append(text, "texture(tex%d, (%s).xyz" SAMPLE_BIAS ")", stage, coordinates
+		xgpu_text_append(text, "texture(tex%d, (%s).xyz" SAMPLE_BIAS, stage, coordinates
 #ifdef HALO_GL_ES
 			, stage
 #endif
 			);
 		break;
 	case _xgpu_sampler_cube:
-		xgpu_text_append(text, "texture(tex%d, (%s).xyz" SAMPLE_BIAS ")", stage, coordinates
+		xgpu_text_append(text, "texture(tex%d, (%s).xyz" SAMPLE_BIAS, stage, coordinates
 #ifdef HALO_GL_ES
 			, stage
 #endif
 			);
 		break;
 	default:
-		xgpu_text_append(text, "texture(tex%d, (%s).xy * texture_scale[%d].xy" SAMPLE_BIAS ")", stage, coordinates, stage
+		xgpu_text_append(text, "texture(tex%d, (%s).xy * texture_scale[%d].xy" SAMPLE_BIAS, stage, coordinates, stage
 #ifdef HALO_GL_ES
 			, stage
 #endif
 			);
 		break;
 	}
+#ifndef HALO_GL_ES
+	/* (a renderer whose samplers have no LOD bias: the lookup's, as ES's) */
+	if (nv2a_pixel_shader_lod_bias)
+		xgpu_text_append(text, ", texture_lod_bias[%d]", stage);
+#endif
+	xgpu_text_append(text, ")");
+}
+
+/* texture 0's texel read as the high-res text's distance field
+(nv2a_pixel_shader_key's text_fields): the median of red, green and blue is
+the distance to the glyph's edge, 0.5 on it; it is made the coverage of the
+edge over one pixel of the screen (XGPU_TEXT_FIELD_RANGE texels of the field
+are as many pixels as the lookup's derivatives make them, at least one), the
+texel white with that alpha, as the maps' fonts' are */
+static void text_fields_decode(struct xgpu_text *text, const char *coordinates)
+{
+	xgpu_text_append(text,
+		"\t{\n\t\tvec2 uv = (%s).xy * texture_scale[0].xy * vec2(textureSize(tex0, 0));\n"
+		"\t\tvec2 texels = max(fwidth(uv), vec2(1e-6));\n"
+		"\t\tfloat pixels = max(" XGPU_TEXT_FIELD_RANGE_TEXT " * 0.5 * (1.0 / texels.x + 1.0 / texels.y), 1.0);\n"
+		"\t\tfloat field_distance = max(min(t0.r, t0.g), min(max(t0.r, t0.g), t0.b));\n"
+		"\t\tt0 = vec4(1.0, 1.0, 1.0, clamp((field_distance - 0.5) * pixels + 0.5, 0.0, 1.0));\n\t}\n", coordinates);
 }
 
 static void texture_stage(struct xgpu_text *text, const struct nv2a_pixel_shader_key *key, int stage)
@@ -407,6 +432,8 @@ static void texture_stage(struct xgpu_text *text, const struct nv2a_pixel_shader
 				"\t\tfloat threshold = texelFetch(tex0, pixel, 0).r;\n"
 				"\t\tif (threshold > 0.0) t0.rb = vec2(threshold);\n\t}\n", coordinates);
 		}
+		if (stage == 0 && key->text_fields && key->sampler_type[stage] == _xgpu_sampler_2d)
+			text_fields_decode(text, coordinates);
 		break;
 	case _mode_cubemap:
 		snprintf(coordinates, sizeof(coordinates), "xT%d", stage);
@@ -669,6 +696,10 @@ char *nv2a_pixel_shader_to_glsl(const struct nv2a_pixel_shader_key *key)
 		"in float xFog;\n"
 		"layout(location = 0) out vec4 fragment_color;\n"
 		XGPU_PIXEL_UNIFORMS);
+#ifndef HALO_GL_ES
+	if (nv2a_pixel_shader_lod_bias)
+		xgpu_text_append(&text, "uniform vec4 texture_lod_bias;\n");
+#endif
 	for (stage = 0; stage < 4; stage++)
 		xgpu_text_append(&text, "uniform %s tex%d;\n", sampler_declaration(key->sampler_type[stage]), stage);
 	if (key->per_pixel_lighting)

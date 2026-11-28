@@ -8,6 +8,10 @@ OBJECTS.C
 #include "objects.h"
 #include "mcc_object_names.h" /* port: port/linux/game/mcc_object_names.c */
 #include "mcc_objects.h" /* port: port/linux/game/mcc_objects.c */
+#include "stubbs_regions.h" /* port: port/linux/game/stubbs_regions.c */
+#if defined(HALO_MAP_LIST) && !defined(HALO_XBOX_CONSOLE)
+#include "stubbs_mode.h" /* port: port/linux/game/stubbs_mode.c */
+#endif
 
 #include "damage.h"
 #include "light_definitions.h"
@@ -147,6 +151,16 @@ makes the host's objects at the host's datum indices, and deletes them only
 on the host's word */
 long network_objects_new_object_index(void);
 boolean network_objects_creating_host_object(void);
+#ifndef HALO_CONSOLE_NO_FORGE
+/* (port: Forge's placement, port/linux/game/forge.c: the object chosen, as
+it is, not the game type's in its place) */
+extern int forge_placing_exact;
+/* (port: the map's own objects a Forge layout takes away, and which object
+each placement made for the editor: port/linux/game/forge_map_objects.inc) */
+extern int forge_map_objects_active;
+boolean forge_map_placement_skipped(struct scenario_object_datum const *placement);
+void forge_map_placement_made(struct scenario_object_datum const *placement, long object_index);
+#endif
 boolean network_objects_may_delete(long object_index);
 /* source/networking/network_game_globals.c's */
 boolean network_game_distributed_client(void);
@@ -174,6 +188,26 @@ static long sort_dumps(struct dump_datum const *dump1, struct dump_datum const *
 static void object_add_to_dump(long object_index, struct dump_datum *dump);
 static void object_dump_write(FILE *stream, struct dump_datum *dump);
 static short object_find_region_permutations_available_with_variant(struct model_region *region, short variant_number, short *available_indices);
+
+/* port: the object's region permutations and how many regions they cover:
+its own eight, or in Stubbs mode sixteen kept beside it (Stubbs's
+characters have regions past eight: port/linux/game/stubbs_regions.c) */
+byte *object_get_region_permutations(
+	long object_index,
+	short *region_count)
+{
+#if defined(HALO_MAP_LIST) && !defined(HALO_XBOX_CONSOLE)
+	byte *permutations = stubbs_regions_permutations(object_index);
+
+	if (permutations)
+	{
+		*region_count = STUBBS_MAXIMUM_REGIONS_PER_OBJECT;
+		return permutations;
+	}
+#endif
+	*region_count = MAXIMUM_REGIONS_PER_OBJECT;
+	return object_get(object_index)->object.region_permutations;
+}
 static boolean object_select_random_region_permutations_by_variant(long object_index, struct model *model, short variant_number);
 static short object_determine_variant_number(long object_index, struct model *model);
 static void object_choose_random_region_permutations(long object_index);
@@ -254,6 +288,15 @@ long cluster_get_next_collideable_object(
 		reference_index);
 }
 
+#ifdef HALO_PORT_CLUSTER_OBJECT_LISTS
+/* port: (object_bounds_cache.c's lists of a cluster's objects) */
+unsigned long cluster_port_collideable_object_changes(
+	short cluster_index)
+{
+	return cluster_partition_port_cluster_changes(&collideable_object_cluster_partition, cluster_index);
+}
+#endif
+
 short object_get_next_cluster(
 	struct object_cluster_iterator *iterator,
 	long object_index)
@@ -284,7 +327,9 @@ void *object_try_and_get_and_verify_type(
 	return result;
 }
 
-void *object_get_and_verify_type(
+/* (the name in parentheses: on the consoles it is also the inline form's
+macro, objects.h) */
+void *(object_get_and_verify_type)(
 	long object_index,
 	unsigned long valid_type_flags)
 {
@@ -402,7 +447,27 @@ void objects_fix_for_deleted_object(
 	struct object_datum *object;
 
 	struct object_iterator iterator;
+#ifdef HALO_CONSOLE_FEWER_WALKS
+	unsigned long handling_types = object_types_handling_deleted_objects();
+
+#if defined(HALO_RELEASE) || defined(HALO_CONSOLE_NO_DEBUG_ASSERTS)
+	/* port: a release-style build visits only the objects of the types with
+	a handler (units and projectiles). The other reference cleared here, an
+	object's umbrella shield, is never anything but NONE: object_new sets it
+	so, nothing sets it to an object, damage.c only reads it. So the walk read every object
+	in the game (about a thousand in b30's beach fight) for every projectile
+	that hit or timed out, and found nothing to clear in all but those. The
+	headers are still walked in order and the handlers called for the same
+	objects in the same order. Builds with assertions visit every object and
+	check that no umbrella shield names the deleted object (from Lord
+	BirchWood's Vita port) */
+	object_iterator_new(&iterator, handling_types, 0);
+#else
 	object_iterator_new(&iterator, _object_mask_all, 0);
+#endif
+#else
+	object_iterator_new(&iterator, _object_mask_all, 0);
+#endif
 
 	for (object = (struct object_datum *)object_iterator_next(&iterator);
 		object;
@@ -410,8 +475,15 @@ void objects_fix_for_deleted_object(
 	{
 		if (object->object.umbrella_shield_object_index==deleted_object_index)
 		{
+#if defined(HALO_CONSOLE_FEWER_WALKS) && !defined(HALO_RELEASE) && !defined(HALO_CONSOLE_NO_DEBUG_ASSERTS)
+			match_vassert("c:\\halo\\SOURCE\\objects\\objects.c", __LINE__, FALSE,
+				"objects_fix_for_deleted_object: an umbrella shield named an object (a release build skips the objects that have no handler)");
+#endif
 			object->object.umbrella_shield_object_index = NONE;
 		}
+#ifdef HALO_CONSOLE_FEWER_WALKS
+		if (TEST_FLAG(handling_types, object->object.type))
+#endif
 		object_type_handle_deleted_object(iterator.index, deleted_object_index);
 	}
 
@@ -516,6 +588,11 @@ void objects_information_get(
 	return;
 }
 
+/* port: the structure BSP the co-op host's activating cluster was taken in
+(objects_port_set_activating_cluster), NONE for a cluster of this machine's
+own scripts */
+static short objects_port_activating_structure_bsp_index = NONE;
+
 void object_pvs_set_object(
 	long object_index)
 {
@@ -560,6 +637,7 @@ void object_pvs_set_camera_point(
 		{
 			object_globals->pvs_activation_type = _pvs_activation_cluster;
 			object_globals->pvs_activation.cluster_index = location.cluster_index;
+			objects_port_activating_structure_bsp_index = NONE;
 		}
 	}
 
@@ -577,6 +655,7 @@ void objects_port_set_activating_cluster(
 	}
 	object_globals->pvs_activation_type = _pvs_activation_cluster;
 	object_globals->pvs_activation.cluster_index = cluster_index;
+	objects_port_activating_structure_bsp_index = global_structure_bsp_index_get();
 }
 
 void object_pvs_clear(void)
@@ -595,6 +674,15 @@ short objects_get_activating_cluster_index(
 	switch (object_globals->pvs_activation_type)
 	{
 	case _pvs_activation_cluster:
+		/* port: not a co-op host's from before this machine's last BSP
+		switch: a cluster of another BSP, past the end of this one's (a halt
+		in a debug build, structure_bsp_get_cluster_pvs) or another place in
+		it. The host's next word on it brings the one in this BSP */
+		if (objects_port_activating_structure_bsp_index != NONE &&
+			objects_port_activating_structure_bsp_index != global_structure_bsp_index_get())
+		{
+			break;
+		}
 		result = object_globals->pvs_activation.cluster_index;
 		break;
 	case _pvs_activation_object:
@@ -664,7 +752,8 @@ void object_beautify(
 	long object_index,
 	boolean beautiful)
 {
-	if (object_index!=NONE)
+	/* port: an object deleted since the script had it is none (#1861) */
+	if (object_try_and_get(object_index))
 	{
 		SET_FLAG(object_get(object_index)->object.flags, _object_movie_star_bit, beautiful);
 	}
@@ -771,7 +860,8 @@ void object_scripting_set_collideable(
 	long object_index,
 	boolean collideable)
 {
-	if (object_index!=NONE)
+	/* port: an object deleted since the script had it is none (#1861) */
+	if (object_try_and_get(object_index))
 	{
 		struct object_datum *object = object_get(object_index);
 		SET_FLAG(object->object.flags, _object_no_collisions_bit, !collideable);
@@ -1302,12 +1392,15 @@ short object_get_first_cluster(
 real_matrix4x3 *object_get_node_matrices(
 	long object_index)
 {
+#ifndef HALO_CONSOLE_VIEW_INTERPOLATION
 	/* while a frame is drawn, the pose between the last two ticks
-	(port/linux/game/render_interpolation.c) */
+	(port/linux/game/render_interpolation.c; a console that moves only the
+	view between ticks keeps no poses, and is not asked) */
 	real_matrix4x3 *interpolated = render_interpolation_object_node_matrices(object_index);
 
 	if (interpolated)
 		return interpolated;
+#endif
 	return (real_matrix4x3 *)object_header_block_get(object_index, &object_get(object_index)->object.node_matrices);
 }
 
@@ -1316,10 +1409,13 @@ the last two ticks (port/linux/game/render_interpolation.c) */
 real *object_get_function_values(
 	long object_index)
 {
+#ifndef HALO_CONSOLE_NO_SMOOTH_FUNCTIONS
+	/* (a console draws them as sampled each tick: none between) */
 	real *interpolated = render_interpolation_object_function_values(object_index);
 
 	if (interpolated)
 		return interpolated;
+#endif
 	return object_get(object_index)->object.outgoing_function_values;
 }
 
@@ -1328,10 +1424,12 @@ last two ticks (port/linux/game/render_interpolation.c) */
 real_rgb_color *object_get_change_colors(
 	long object_index)
 {
+#ifndef HALO_CONSOLE_NO_SMOOTH_FUNCTIONS
 	real_rgb_color *interpolated = render_interpolation_object_change_colors(object_index);
 
 	if (interpolated)
 		return interpolated;
+#endif
 	return object_get(object_index)->object.outgoing_change_colors;
 }
 
@@ -1537,10 +1635,12 @@ void object_permute_region(
 	{
 		short region_index;
 		struct model* model = model_definition_get(object_definition->object.model.index);
+		short region_count;
+		byte *region_permutations = object_get_region_permutations(object_index, &region_count);
 		
 		/* port: no more regions than the object's region_permutations holds
 		(a map's count; retail has up to 8) */
-		for (region_index = 0; region_index<MIN(model->regions.count, MAXIMUM_REGIONS_PER_OBJECT); region_index++)
+		for (region_index = 0; region_index<MIN(model->regions.count, region_count); region_index++)
 		{
 			if (desired_region_index==NONE || desired_region_index==region_index)
 			{
@@ -1562,12 +1662,13 @@ void object_permute_region(
 					
 					if (!_stricmp(permutation->name, permutation_name))
 					{
-						object->object.region_permutations[region_index] = active_flag ? permutation_index : 0;
+						region_permutations[region_index] = active_flag ? permutation_index : 0;
 						break;
 					}
 				}
 			}
 		}
+		stubbs_regions_changed(object_index); /* port: Stubbs mode only */
 	}
 
 	return;
@@ -1805,7 +1906,8 @@ void objects_scripting_set_scale(
 	real scale,
 	short interpolation_frame_count)
 {
-	if (object_index!=NONE)
+	/* port: an object deleted since the script had it is none (#1861) */
+	if (object_try_and_get(object_index))
 	{
 		struct object_datum *object = object_get(object_index);
 		object->object.scale = scale;
@@ -1978,12 +2080,14 @@ real_matrix4x3 *object_get_node_matrix(
 		}
 	}
 
+#ifndef HALO_CONSOLE_VIEW_INTERPOLATION
 	{
 		real_matrix4x3 *interpolated = render_interpolation_object_node_matrices(object_index);
 
 		if (interpolated)
 			return &interpolated[node_index];
 	}
+#endif
 	return &((real_matrix4x3 *)object_header_block_get(object_index, &object_get(object_index)->object.node_matrices))[node_index];
 }
 
@@ -2002,11 +2106,12 @@ short object_get_marker_by_name(
 	the ticks too (port/linux/game/render_interpolation.c). While a tick runs,
 	which is when the game asks for markers, this is the same array. */
 	real_matrix4x3 const *matrices = object_get_node_matrices(object_index);
+	short region_count;
 
 	marker = model_get_marker_by_name(
 		object_definition->object.model.index,
 		name,
-		object->object.region_permutations,
+		object_get_region_permutations(object_index, &region_count),
 		FALSE,
 		NONE,
 		matrices,
@@ -2509,6 +2614,20 @@ if (!valid_real_matrix4x3(matrix)) \
 	ocnm_parent_matrix_internal(file, line, matrix, string); \
 }
 
+/* port: a console's release-style build (HALO_ASSERTS_COMPILED_OUT) doesn't
+check the node matrices it computes: the checks above only assert, and the
+root node's below only logs before them. The retail game has none of these
+checks or their messages. A desktop build checks them as before. */
+#ifdef HALO_ASSERTS_COMPILED_OUT
+#undef ocnm_root_matrix_custom
+#undef ocnm_parent_matrix_custom
+#define ocnm_root_matrix_custom(file, line, matrix, custom_string) ((void)(matrix))
+#define ocnm_parent_matrix_custom(file, line, matrix, custom_string) ((void)(matrix))
+#define OCNM_CHECKS_MATRICES FALSE
+#else
+#define OCNM_CHECKS_MATRICES TRUE
+#endif
+
 void object_compute_node_matrices(
 	long object_index)
 {
@@ -2820,7 +2939,7 @@ void object_compute_node_matrices(
 					object_nodes[node_stack_index] = node_matrix;
 				}
 
-				if (!valid_real_matrix4x3(&object_nodes[node_stack_index]))
+				if (OCNM_CHECKS_MATRICES && !valid_real_matrix4x3(&object_nodes[node_stack_index]))
 				{
 					real_matrix4x3 const *validated_root_node_matrix;
 
@@ -2943,7 +3062,7 @@ void object_compute_node_matrices(
 			if (node_stack_index==0)
 			{
 				real_matrix4x3 *final_matrix = &object_nodes[node_stack_index];
-				if (!valid_real_matrix4x3(final_matrix))
+				if (OCNM_CHECKS_MATRICES && !valid_real_matrix4x3(final_matrix))
 				{
 					char *name2 = tag_get_name(object->definition_index);
 					char *string = name2;
@@ -3010,6 +3129,7 @@ void object_compute_node_matrices(
 #undef ocnm_root_matrix_internal
 #undef ocnm_parent_matrix_custom
 #undef ocnm_parent_matrix_internal
+#undef OCNM_CHECKS_MATRICES
 
 static void object_postprocess_node_matrices(
 	long object_index)
@@ -3092,8 +3212,9 @@ void objects_scripting_detach(
 	long parent_object_index,
 	long child_object_index)
 {
+	/* port: an object deleted since the script had it is none (#1861) */
 	if (parent_object_index!=NONE &&
-		child_object_index!=NONE &&
+		object_try_and_get(child_object_index) &&
 		object_get(child_object_index)->object.parent_object_index == parent_object_index)
 	{
 		network_coop_note_detach(parent_object_index, child_object_index);
@@ -3501,6 +3622,11 @@ long object_new(
 	if (game_engine_running() && definition_index!=NONE
 		/* (the host's object, which the host made as the game type has it) */
 		&& !network_objects_creating_host_object()
+#ifndef HALO_CONSOLE_NO_FORGE
+		/* (what Forge's monitor chose: a flamethrower, a Scorpion where the
+		vehicle set has Warthogs) */
+		&& !forge_placing_exact
+#endif
 		)
 	{
 		definition_index = game_engine_remap_object_definition(definition_index);
@@ -3679,7 +3805,9 @@ long object_new(
 				}
 
 				object_choose_random_change_colors(object_index, data->change_colors);
+				stubbs_regions_object_new(object_index); /* port: Stubbs mode only */
 				object_choose_random_region_permutations(object_index);
+				stubbs_regions_changed(object_index); /* port: Stubbs mode only */
 				object_initialize_vitality(object_index, NULL, NULL);
 				object_compute_node_matrices(object_index);
 				object_reconnect_to_map(object_index, NULL);
@@ -3785,6 +3913,23 @@ void object_attach_to_node(
 		}
 	}
 
+#ifdef HALO_CUSTOM_EDITION
+	/* port: a Halo PC map's scripts that attach an object to one of its own
+	children are refused the attach and go on, as Halo PC's release does
+	(the debug build's assert stopped SPV3's d30): said once */
+	if (!valid && cache_file_tags_are_ce())
+	{
+		static boolean logged = FALSE;
+
+		if (!logged)
+		{
+			logged = TRUE;
+			error(_error_silent, "an object attached to one of its own children: not attached, as Halo PC "
+				"leaves it");
+		}
+	}
+	else
+#endif
 	match_vassert(
 		"c:\\halo\\SOURCE\\objects\\objects.c",
 		1225,
@@ -3904,8 +4049,43 @@ static int object_update_perf_phase(
 	}
 }
 #define OBJECT_UPDATE_PERF_PHASE(type) object_update_perf_phase(type)
+
+/* port: a biped's update timed by who drives it (halo_perf_log.h): this
+machine's players, other machines' players, or neither (the AI's actors,
+empty bodies: NONE, untimed). Begun here, inside objects bipeds; the caller
+ends the phase returned */
+static int object_update_perf_driver_begin(
+	long object_index,
+	short type)
+{
+	struct unit_datum *unit;
+	struct player_datum *player;
+	int phase;
+
+	if (!halo_perf_log_on || type != _object_type_biped)
+		return NONE;
+	HALO_PERF_COUNT(_halo_perf_bipeds_updated, 1);
+	unit = unit_get(object_index);
+	player = unit->unit.player_index != NONE ? player_try_and_get(unit->unit.player_index) : NULL;
+	if (!player)
+		return NONE;
+	if (player->local_player_index != NONE)
+	{
+		phase = _halo_perf_bipeds_local;
+		HALO_PERF_COUNT(_halo_perf_bipeds_local_updated, 1);
+	}
+	else
+	{
+		phase = _halo_perf_bipeds_remote;
+		HALO_PERF_COUNT(_halo_perf_bipeds_remote_updated, 1);
+	}
+	halo_perf_begin(phase);
+	return phase;
+}
+#define OBJECT_UPDATE_PERF_DRIVER_BEGIN(index, type) object_update_perf_driver_begin(index, type)
 #else
 #define OBJECT_UPDATE_PERF_PHASE(type) 0
+#define OBJECT_UPDATE_PERF_DRIVER_BEGIN(index, type) NONE
 #endif
 
 static boolean object_update(
@@ -3918,6 +4098,8 @@ static boolean object_update(
 	boolean result = TRUE;
 	boolean elevator_sampled = FALSE;
 	real_point3d elevator_sample;
+	/* port: the perf log's phase for who drives a biped */
+	int perf_driver;
 	if (!TEST_FLAG(header->flags, _object_header_do_not_update_bit))
 	{
 		if (TEST_FLAG(object->object.flags, _object_garbage_bit))
@@ -3941,7 +4123,10 @@ static boolean object_update(
 
 		HALO_PERF_COUNT(_halo_perf_objects_updated, 1);
 		HALO_PERF_BEGIN(OBJECT_UPDATE_PERF_PHASE(object->object.type));
+		perf_driver = OBJECT_UPDATE_PERF_DRIVER_BEGIN(object_index, object->object.type);
 		object_type_update(object_index);
+		if (perf_driver != NONE)
+			HALO_PERF_END(perf_driver);
 		HALO_PERF_END(OBJECT_UPDATE_PERF_PHASE(object->object.type));
 		if (object_definition->object.collision_model.index!=NONE)
 		{
@@ -4035,6 +4220,12 @@ long object_new_from_scenario(
 	
 	long result = NONE;
 
+#ifndef HALO_CONSOLE_NO_FORGE
+	/* port: a placement a Forge layout takes away is not made (a Forge
+	game or a layout played alone) */
+	if (forge_map_objects_active && forge_map_placement_skipped(scenario_object))
+		return NONE;
+#endif
 	/* port: a palette entry the scenario has (a map's index; retail's are
 	all NONE or in range) */
 	if (VALID_INDEX(scenario_object->palette_entry_index, palette->count) &&
@@ -4070,6 +4261,10 @@ long object_new_from_scenario(
 					{
 						object_name_list_new(result, scenario_object->name_index);
 					}
+#ifndef HALO_CONSOLE_NO_FORGE
+					if (forge_map_objects_active)
+						forge_map_placement_made(scenario_object, result);
+#endif
 				}
 			}
 		}
@@ -4166,8 +4361,9 @@ void objects_scripting_attach(
 	long child_object_index,
 	char const *child_marker_name)
 {
-	if (parent_object_index!=NONE &&
-		child_object_index !=NONE &&
+	/* port: an object deleted since the script had it is none (#1861) */
+	if (object_try_and_get(parent_object_index) &&
+		object_try_and_get(child_object_index) &&
 		object_get(child_object_index)->object.parent_object_index==NONE)
 	{
 		network_coop_note_attach(parent_object_index, parent_marker_name, child_object_index, child_marker_name);
@@ -4737,6 +4933,11 @@ static void object_connect_lights(
 		{
 			if (!object->object.attachment_types[i] && object->object.attachment_indices[i]!=NONE)
 			{
+#ifdef HALO_CONSOLE_SKIP_DARK_LIGHTS
+				/* port: a dark light stays out of the clusters
+				(object_lights.c, light_port_connect_lit) */
+				light_port_connect_lit(object->object.attachment_indices[i], disconnect, reconnect);
+#else
 				if (disconnect)
 				{
 					light_disconnect_from_map(object->object.attachment_indices[i]);
@@ -4745,6 +4946,7 @@ static void object_connect_lights(
 				{
 					light_reconnect_to_map(object->object.attachment_indices[i]);
 				}
+#endif
 			}
 		}
 	}
@@ -5064,14 +5266,14 @@ static boolean object_select_random_region_permutations_by_variant(
 {
 	short available_permutation_indices[32];
 	short region_index;
-
-	struct object_datum *object = object_get(object_index);
+	short region_count;
+	byte *region_permutations = object_get_region_permutations(object_index, &region_count);
 	boolean result = TRUE;
 
 	/* port: no more regions than the object's region_permutations holds (a
 	map's count; past them are the change colors and the node blocks; retail
 	has up to 8) */
-	for (region_index =0; region_index<MIN(model->regions.count, MAXIMUM_REGIONS_PER_OBJECT); region_index++)
+	for (region_index =0; region_index<MIN(model->regions.count, region_count); region_index++)
 	{
 		struct model_region *region = TAG_BLOCK_GET_ELEMENT(&model->regions, region_index, struct model_region);
 		short permutation_index = object_find_region_permutations_available_with_variant(region, variant_number, available_permutation_indices);
@@ -5083,13 +5285,13 @@ static boolean object_select_random_region_permutations_by_variant(
 
 		if (!permutation_index)
 		{
-			object->object.region_permutations[region_index] = 0;
+			region_permutations[region_index] = 0;
 			result = FALSE;
 		}
 		else
 		{
 			short permutation_num = permutation_index==1 ? 0 : random_range(0, permutation_index);
-			object->object.region_permutations[region_index] = available_permutation_indices[permutation_num];
+			region_permutations[region_index] = available_permutation_indices[permutation_num];
 		}
 	}
 
@@ -5101,20 +5303,20 @@ static short object_determine_variant_number(
 	struct model *model)
 {
 	short region_index;
-
-	struct object_datum *object = object_get(object_index);
+	short region_count;
+	byte *region_permutations = object_get_region_permutations(object_index, &region_count);
 	short result = 0;
 
 	/* port: the regions object_select_random_region_permutations_by_variant
 	chose for (a map's count) */
-	for (region_index =0; region_index<MIN(model->regions.count, MAXIMUM_REGIONS_PER_OBJECT)&& !result; region_index++)
+	for (region_index =0; region_index<MIN(model->regions.count, region_count)&& !result; region_index++)
 	{
 		struct model_region* region = TAG_BLOCK_GET_ELEMENT(&model->regions, region_index, struct model_region);
-		if (object->object.region_permutations[region_index] < region->permutations.count)
+		if (region_permutations[region_index] < region->permutations.count)
 		{
 			result = TAG_BLOCK_GET_ELEMENT(
 				&region->permutations,
-				object->object.region_permutations[region_index],
+				region_permutations[region_index],
 				struct model_region_permutation
 			)->variant_number;
 		}
@@ -5123,11 +5325,133 @@ static short object_determine_variant_number(
 	return result;
 }
 
+#if defined(HALO_MAP_LIST) && !defined(HALO_XBOX_CONSOLE)
+/* port: Stubbs the Zombie's variants (Stubbs mode only). His model has a
+block of variants (at 0xA0, in Halo's unused space: 0x40 each, a name and a
+weight at 0x20), and his object's variant number is a 1-based index into
+it, from its placement (a10's mailbot 2, phonebot 5); any other is a variant
+chosen by weight (the robots': only the plain one has any). Each of his
+permutations has a 32-bit mask of the variants it goes with (where Halo has
+its variant number); a region takes, at random, one of its permutations
+whose mask has the variant's bit and that may be chosen at random. A region
+whose share index (at 0x20, in Halo's unused space) names another takes that
+region's permutation. So found in the retail game's chooser's behavior; the
+variant chosen by a placement's name instead of its number is not done */
+enum
+{
+	STUBBS_MODEL_VARIANTS_OFFSET = 0xA0,
+	STUBBS_MODEL_VARIANT_SIZE = 0x40,
+	STUBBS_MODEL_VARIANT_WEIGHT_OFFSET = 0x20,
+	STUBBS_MODEL_REGION_SHARE_OFFSET = 0x20,
+	STUBBS_PERMUTATION_MASK_OFFSET = 0x24,
+	MAXIMUM_STUBBS_MODEL_VARIANTS = 32,
+};
+
+static short object_stubbs_variant(
+	struct model const *model,
+	short variant_number)
+{
+	struct tag_block variants;
+	byte const *elements;
+	real total = 0.f, choice;
+	short index, count;
+
+	csmemcpy(&variants, (byte const *)model + STUBBS_MODEL_VARIANTS_OFFSET, sizeof(variants));
+	count = (short)MIN(MAX(variants.count, 0), MAXIMUM_STUBBS_MODEL_VARIANTS);
+	elements = count ? (byte const *)tag_block_get_element_with_size(&variants, 0, STUBBS_MODEL_VARIANT_SIZE) : NULL;
+	if (!elements)
+		return NONE;
+	if (variant_number >= 1 && variant_number <= count)
+		return variant_number;
+	for (index = 0; index < count; index++)
+	{
+		real weight;
+
+		csmemcpy(&weight, elements + index * STUBBS_MODEL_VARIANT_SIZE + STUBBS_MODEL_VARIANT_WEIGHT_OFFSET, sizeof(weight));
+		if (weight > 0.f)
+			total += weight;
+	}
+	if (total <= 0.f)
+		return 1;
+	choice = real_random_range(0.f, total);
+	for (index = 0; index < count; index++)
+	{
+		real weight;
+
+		csmemcpy(&weight, elements + index * STUBBS_MODEL_VARIANT_SIZE + STUBBS_MODEL_VARIANT_WEIGHT_OFFSET, sizeof(weight));
+		if (weight <= 0.f)
+			continue;
+		if (choice < weight)
+			return (short)(index + 1);
+		choice -= weight;
+	}
+	return count;
+}
+
+/* FALSE where the model has no variants block (Halo's choice is made) */
+static boolean object_stubbs_choose_region_permutations(
+	long object_index,
+	struct model *model)
+{
+	struct object_datum *object = object_get(object_index);
+	short variant = object_stubbs_variant(model, object->object.variant_number);
+	short region_count, region_index;
+	byte *region_permutations;
+	unsigned long bit;
+
+	if (variant == NONE)
+		return FALSE;
+	region_permutations = object_get_region_permutations(object_index, &region_count);
+	object->object.variant_number = variant;
+	bit = 1UL << (variant - 1);
+	for (region_index = 0; region_index < MIN(model->regions.count, region_count); region_index++)
+	{
+		struct model_region *region = TAG_BLOCK_GET_ELEMENT(&model->regions, region_index, struct model_region);
+		short available[MAXIMUM_PERMUTATIONS_PER_MODEL_REGION];
+		short available_count = 0, permutation_index;
+
+		for (permutation_index = 0;
+			permutation_index < MIN(region->permutations.count, MAXIMUM_PERMUTATIONS_PER_MODEL_REGION);
+			permutation_index++)
+		{
+			struct model_region_permutation *permutation = TAG_BLOCK_GET_ELEMENT(&region->permutations,
+				permutation_index, struct model_region_permutation);
+			unsigned long mask;
+
+			csmemcpy(&mask, (byte const *)permutation + STUBBS_PERMUTATION_MASK_OFFSET, sizeof(mask));
+			if (!TEST_FLAG(permutation->flags, _model_region_permutation_cannot_be_chosen_randomly_bit) && (mask & bit))
+				available[available_count++] = permutation_index;
+		}
+		region_permutations[region_index] = available_count ?
+			(byte)available[available_count==1 ? 0 : random_range(0, available_count)] : 0;
+	}
+	for (region_index = 0; region_index < MIN(model->regions.count, region_count); region_index++)
+	{
+		struct model_region *region = TAG_BLOCK_GET_ELEMENT(&model->regions, region_index, struct model_region);
+		short share;
+
+		csmemcpy(&share, (byte const *)region + STUBBS_MODEL_REGION_SHARE_OFFSET, sizeof(share));
+		if (share >= 0 && share < MIN(model->regions.count, region_count) && share != region_index)
+			region_permutations[region_index] = region_permutations[share];
+	}
+	return TRUE;
+}
+#endif
+
 static void object_choose_random_region_permutations(long object_index)
 {
 	struct object_datum *object = object_get(object_index);
 	struct object_definition *object_definition = object_definition_get(object->definition_index);
 
+#if defined(HALO_MAP_LIST) && !defined(HALO_XBOX_CONSOLE)
+	/* port: Stubbs's variants (Stubbs mode only: above) */
+	if (stubbs_mode_active() && object_definition->object.model.index!=NONE &&
+		object_stubbs_choose_region_permutations(object_index,
+			model_definition_get(object_definition->object.model.index)))
+	{
+		return;
+	}
+#endif
 	if (object_definition->object.model.index!=NONE)
 	{
 		struct model* model = model_definition_get(object_definition->object.model.index);

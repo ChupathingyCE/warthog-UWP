@@ -309,7 +309,11 @@ def test_two_menu_sets():
                           "".join(path.read_text() for path in MENUS.rglob("*.xml")))
     assert spinners and all(values == "chupathingy|xbox" for values in spinners), spinners
     guide = (root / "port/linux/game/guide.c").read_text()
-    assert '"Gearbox menus were retired.",\n\t\t\t"You\'re on the Xbox menus now; change it in Settings."' in guide
+    assert '"Gearbox menus were retired.",\n\t\t\t"You\'re on the Xbox menus now. MENU STYLE is in the Guide."' in guide
+    # (and the Guide's SETTINGS has MENU STYLE, which the Xbox menus' MORE SETTINGS opens on: #1210)
+    assert re.search(r'\{ _in_display \| _in_guide, "MENU STYLE", "display\.menus"', rows)
+    widget = (root / "source/interface/ui_widget.c").read_text()
+    assert 'guide_open_setting("display.menus");' in widget and 'L"MORE SETTINGS"' in widget
     # (written as "xbox" once the note is drawn, so it comes once)
     drawn = guide[guide.index("static void render_toast(void)"):]
     assert "config_menus_retired_seen();" in drawn[:drawn.index("\n}\n")]
@@ -335,6 +339,9 @@ def test_menu_settings_exist():
     # (and the screenshot and clip keys, desktop-only and set in config.toml:
     # port/linux/src/capture.c)
     guide |= {"controls.screenshot", "controls.capture_buttons", "controls.clip"}
+    # (and Forge's monitor's keys, set in config.toml: port/linux/game/forge.c)
+    guide |= {"controls.forge_" + name for name in ("up", "down", "fast", "grab", "rotate", "nearer", "farther",
+                                                   "copy", "delete", "upright", "speed", "nudge", "menu", "monitor")}
     controls = set(re.findall(r'"(controls\.[a-z_]+)"', (root / "port/linux/src/xinput_sdl.c").read_text())) - guide
     # (controls.controller_layout is the controller's, not a key's: controller_layout.c)
     assert controls == {name for name in known if name.startswith("controls.")} - {"controls.controller_layout"} - guide
@@ -520,7 +527,7 @@ def test_p2p_signatures_and_listings(tmp_path):
     def build(name, *defines):
         program = tmp_path / name
         built = subprocess.run(["clang", *flags, *defines, "-O1", "-no-pie", "-Wl,--unresolved-symbols=ignore-all",
-                                "-o", str(program), "tools/p2p_lobby_check.c", "port/linux/src/p2p_crypto.c",
+                                "-o", str(program), "tools/p2p_lobby_check.c", "port/linux/src/p2p_crypto.c", "port/linux/game/content_sha256.c",
                                 "port/linux/src/p2p_lobby.c", "port/linux/src/p2p_copies.c",
                                 "port/linux/src/delta_compat.c",
                                 "port/third_party/monocypher/monocypher.c",
@@ -590,8 +597,8 @@ def test_system_link_bots_messages_are_the_games():
 
 def test_network_format_is_the_recorded_one():
     """what the machines send each other is what port/linux/network_format.txt
-    records for MCC_PROTOCOL_VERSION, and NETCODE.md says what that version
-    changed. The ordinary OpenCE contract is pinned by test_mcc_protocol.py."""
+    records for HALO_PORT_NETWORK_VERSION, and NETCODE.md says what that
+    version changed."""
     from tools import network_format
 
     problems = network_format.check()

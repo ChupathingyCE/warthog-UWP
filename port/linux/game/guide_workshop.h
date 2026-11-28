@@ -4,6 +4,10 @@ GUIDE_WORKSHOP.H
 The Guide's WORKSHOP section (guide_workshop.c), between RECENT and SERVICE
 RECORD: Halo: MCC's Steam Workshop items for Halo CE, shown only on a
 computer with MCC from Steam (workshop_browser.h).
+
+SPDX-FileCopyrightText: 2026 The Chupathingy contributors
+SPDX-FileCopyrightText: 2026 Milenko x Horrible Dev
+SPDX-License-Identifier: GPL-3.0-or-later
 */
 
 #ifndef GUIDE_WORKSHOP_H
@@ -48,8 +52,11 @@ closed), a click on a row or an option, and A's word */
 short guide_workshop_rows(void);
 void guide_workshop_move(short step);
 /* the d-pad's left and right: Show's, Sort's and the page row's value
-stepped (on another row, nothing) */
-void guide_workshop_side(short step);
+stepped; TRUE when the Workshop took it (on another row of its list it
+doesn't: the Guide's sections have it) */
+boolean guide_workshop_side(short step);
+/* whether it would take them now (guide_workshop_side's TRUE) */
+boolean guide_workshop_side_offered(void);
 /* a click on a row's arrow (target kind GUIDE_WORKSHOP_TARGET_PAGE, its
 index the row's times two, plus 1 for the right one) */
 void guide_workshop_arrow_click(short index);
@@ -59,6 +66,12 @@ void guide_workshop_row_click(short row, boolean touch);
 /* the wheel over an item page's description scrolls it (TRUE: taken), a
 click on it gives it the focus (TRUE: taken); x and y as the targets are */
 boolean guide_workshop_wheel(short x, short y, short steps);
+/* the pointer on the list's and the description's scroll bars (drag the
+thumb, a press on the track a page): TRUE when its press was theirs */
+struct halo_ui_pointer;
+boolean guide_workshop_scroll_pointer(struct halo_ui_pointer const *pointer);
+/* the bars let go: none hovered or dragging */
+void guide_workshop_scroll_release(void);
 boolean guide_workshop_click(short x, short y);
 void guide_workshop_option_click(short option);
 char const *guide_workshop_prompt(void);
@@ -96,10 +109,13 @@ calls do nothing, their arguments unevaluated */
 #define guide_workshop_update(a0) ((void)sizeof(a0), (void)0)
 #define guide_workshop_rows() ((short)0)
 #define guide_workshop_move(a0) ((void)sizeof(a0), (void)0)
-#define guide_workshop_side(a0) ((void)sizeof(a0), (void)0)
+#define guide_workshop_side(a0) ((void)sizeof(a0), (boolean)0)
+#define guide_workshop_side_offered() ((boolean)0)
 #define guide_workshop_arrow_click(a0) ((void)sizeof(a0), (void)0)
 #define guide_workshop_wheel(a0, a1, a2) ((void)sizeof(a0), (void)sizeof(a1), (void)sizeof(a2), (boolean)0)
 #define guide_workshop_click(a0, a1) ((void)sizeof(a0), (void)sizeof(a1), (boolean)0)
+#define guide_workshop_scroll_pointer(a0) ((void)sizeof(a0), (boolean)0)
+#define guide_workshop_scroll_release() ((void)0)
 #define guide_workshop_activate() ((void)0)
 #define guide_workshop_back() ((boolean)0)
 #define guide_workshop_row_click(a0, a1) ((void)sizeof(a0), (void)sizeof(a1), (void)0)

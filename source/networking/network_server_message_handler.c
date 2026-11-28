@@ -873,6 +873,10 @@ void network_rules_settings_layout_copy(unsigned char const *record, unsigned ch
 	int offset, int length, unsigned char *out);
 int network_rules_host_static_damage_reported(unsigned announce, unsigned delta_version);
 void network_rules_extended_options_default(unsigned char *options);
+#include "../../port/linux/game/network_rules.h" /* port: the game modes' rules (docs/modes.md) */
+/* (port/linux/src/port_config.c's: network.direct_ip_host, a game search answered at an
+internet address) */
+int config_boolean(char const *name);
 #ifdef HALO_GAME_BROWSER
 int delta_peer_hosting_delta(void);
 /* (the advertisement's game engine, as delta.h's DELTA_ADVERTISED_KIND_ENGINE
@@ -1082,7 +1086,13 @@ static boolean network_game_server_send_settings_pieces(
 	/* (a record of another layout goes as it is) */
 	if (wire_size != NETWORK_GAME_SERVER_SETTINGS_SIZE)
 		size = wire_size;
-	network_rules_extended_options_default(further);
+	/* (port: the host's gametype's further options, the game modes layer's:
+	network_server_manager.c) */
+	{
+		unsigned char const *network_game_server_mode_options(void);
+
+		csmemcpy(further, network_game_server_mode_options(), sizeof(further));
+	}
 	for (offset = 0; offset < size; offset += sizeof(message.data))
 	{
 		void *encoded_message;
@@ -1114,17 +1124,9 @@ boolean network_game_server_send_game_settings_to_client_machine(
 	void const *game,
 	long game_size)
 {
-#ifdef HALO_MCC_NETWORK
-	struct network_game mcc_settings; /* port: fingerprint extension, no host record mutation */
-#endif
 	long options = 0;
 	long size = network_game_server_settings_layout(server, machine, &options);
 	long slot;
-
-#ifdef HALO_MCC_NETWORK
-	game = mcc_identity_host_settings(game, game_size, &mcc_settings); /* port: MCC admission */
-	if (!game) return FALSE;
-#endif
 
 	/* (waited for: sent once its size is known) */
 	if (!size)
@@ -1469,18 +1471,10 @@ boolean network_game_server_send_game_settings_to_all_machines(
 	void const *game,
 	long game_size)
 {
-#ifdef HALO_MCC_NETWORK
-	struct network_game mcc_settings; /* port: fingerprint extension, no host record mutation */
-#endif
 	long machine_index;
 	long wire_size = game_size;
 	void const *wire;
 	boolean result = TRUE;
-
-#ifdef HALO_MCC_NETWORK
-	game = mcc_identity_host_settings(game, game_size, &mcc_settings); /* port: MCC admission */
-	if (!game) return FALSE;
-#endif
 
 	match_assert(
 		"c:\\halo\\SOURCE\\networking\\network_server_message_handler.c",
@@ -2136,6 +2130,36 @@ static boolean network_game_server_handle_message_client_broadcast_game_search(
 		at that port, every time, and does not take the time of the
 		broadcast */
 		boolean direct = source_address->port && source_address->port != NETWORK_GAME_CLIENT_PORT;
+		/* port: and only when it came from a local network, or internet
+		play's peer, or else when the host allows internet addresses' searches
+		(network.direct_ip_host, off by default), no more than four answers a
+		second for all of them (network_rules.h). A search left unanswered
+		takes nothing else */
+		static struct network_rules_search_budget search_budget;
+
+		if (direct &&
+			(source_address->address_length != IPV4_ADDRESS_LENGTH ||
+			!network_rules_search_answered((uint32_t)source_address->address.long_words[0],
+				config_boolean("network.direct_ip_host"), (uint32_t)now, &search_budget)))
+		{
+			return TRUE;
+		}
+
+		/* port: a search from the client port of an internet address (a
+		player joining this host by its address, Direct IP:
+		port/linux/game/direct_join.c), which the broadcast never reaches, is
+		answered at its address by the same rule, on the same budget: only
+		when the host allows it (network.direct_ip_host; off, the player
+		still joins, after direct_join.c's DIRECT_JOIN_AFTER). Left
+		unanswered, it takes the broadcast's answer as ever */
+		if (!direct && source_address->port && source_address->address_length == IPV4_ADDRESS_LENGTH &&
+			source_address->address.long_words[0] && source_address->address.long_words[0] != NONE &&
+			!network_rules_address_joins_as_lan((uint32_t)source_address->address.long_words[0]) &&
+			network_rules_search_answered((uint32_t)source_address->address.long_words[0],
+				config_boolean("network.direct_ip_host"), (uint32_t)now, &search_budget))
+		{
+			direct = TRUE;
+		}
 
 		/* (the time taken only by a search answered) */
 		if (game && !direct && last_advertised_time && now - last_advertised_time < GAME_ADVERTISEMENT_INTERVAL)
@@ -2214,10 +2238,14 @@ static boolean network_game_server_handle_message_client_broadcast_game_search(
 			game that is not Slayer, the old layout for released clients:
 			port/linux/src/delta_peer.h) */
 			{ unsigned char delta_peer_advertised_flags(void);
-			  void delta_peer_advertised_wire(unsigned char *reserved, int size, int engine);
+			  void delta_peer_advertised_wire(unsigned char *reserved, int size, int engine, int kind);
+			  unsigned char const *network_game_server_mode_options(void);
+			  int hardcore;
+			  int mode = network_rules_modes_mode(network_rules_modes_needed(network_game_server_mode_options(),
+				  game->variant.game_engine_index, game->variant.universal_variant.teams != 0), &hardcore);
 			  advertisement.reserved[HALO_PORT_ADVERTISED_FLAGS_OFFSET] |= delta_peer_advertised_flags();
 			  delta_peer_advertised_wire(advertisement.reserved, (int)sizeof(advertisement.reserved),
-				  (int)game->variant.game_engine_index); }
+				  (int)game->variant.game_engine_index, network_rules_kind_byte(mode, hardcore)); }
 #endif
 			if (network_game_server_get_state(server, NULL) != _network_game_server_state_pregame ||
 				network_game_server_game_is_loading(server))

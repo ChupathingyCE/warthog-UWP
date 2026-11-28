@@ -206,6 +206,7 @@ symbols in this file:
 #ifdef HALO_GAME_BROWSER
 #include "networking/network_connection.h"
 #include "map_share.h" /* port: map sharing's messages to the map bot's fetch */
+#include "net_monitor.h" /* port: the server monitor (port/linux/game/net_monitor.c) */
 #endif
 unsigned delta_peer_game_host_number(void); /* port/linux/src/delta_peer_game.c */
 int delta_peer_game_host_agreed_mcc_maps(void); /* port/linux/src/delta_peer_game.c */
@@ -511,6 +512,13 @@ boolean network_game_client_handle_message(
 		client && message && (message_size == GET_MESSAGE_SIZE(*message)) && source_address);
 
 	message_type = (byte)GET_MESSAGE_TYPE(*message);
+#ifdef HALO_GAME_BROWSER
+	/* port: the server monitor counts every message read, whatever becomes
+	of it (port/linux/game/net_monitor.c) */
+	net_monitor_game_message(message_type,
+		message_type == _message_type_packet ? ((byte *)message)[message_size - 1] : 0, message_size,
+		!network_connection_last_read_was_unreliable());
+#endif
 	if (GET_MESSAGE_FLAGS(*message))
 	{
 		network_event("client received client message with invalid flags");
@@ -913,7 +921,14 @@ static boolean network_game_client_handle_message_server_game_advertise(
 				}
 				else
 #endif
-				network_game_client_new_advertised_game(client, &advertisement);
+				{
+#ifdef HALO_GAME_BROWSER
+					/* port: where it came from (Direct IP joins a host behind
+					a router by it) */
+					network_game_client_note_advertisement_source(source_address);
+#endif
+					network_game_client_new_advertised_game(client, &advertisement);
+				}
 			}
 		}
 		else
@@ -1131,8 +1146,19 @@ void network_rules_settings_fold(unsigned char *record, int total_size, int opti
 void network_rules_extended_options_default(unsigned char *options);
 void network_rules_extended_options_sanitize(unsigned char *options);
 int network_rules_extended_options_mode(unsigned char const *options, int slayer, int teams, int *hardcore);
+unsigned network_rules_modes_needed(unsigned char const *options, int engine, int teams);
+char const *network_rules_modes_unplayed(unsigned needed);
 void display_error_text_deferred(wchar_t const *text, short local_player_index);
 void display_error_text_when_main_menu_loaded(wchar_t const *text);
+/* port: another project's hosts on an OpenCE number (network_rules.h,
+"other projects' hosts"): the one whose plain game's record a host of the
+version sends, its options' bytes and its games this build does not play */
+int network_rules_fork_settings(unsigned version, unsigned total_size);
+int network_rules_fork_options_size(int fork);
+int network_rules_fork_option_at(int fork);
+char const *network_rules_fork_name(int fork);
+char const *network_rules_fork_refusal(int fork, long engine, int modded, unsigned flags, int option_value,
+	char *text, int size);
 
 enum
 {
@@ -1149,36 +1175,53 @@ typedef char network_game_client_settings_size_assert[
 	sizeof(network_game_client_settings_staging) >= NETWORK_GAME_CLIENT_SETTINGS_MAXIMUM ? 1 : -1];
 
 static byte network_game_client_extended_options[16];
+/* port: the project whose plain game the host plays, by its last record
+(network_rules.h's NETWORK_RULES_FORK_NONE, -1: none, an OpenCE host's or
+ours), and that record's option byte the project's row names (-1: none) */
+static int network_game_client_host_fork = -1;
+static int network_game_client_host_fork_option = -1;
+
+/* (network_distributed.c's: the kinds such a host sends, dropped quietly) */
+int network_game_client_host_fork_get(
+	void)
+{
+	return network_game_client_host_fork;
+}
+
+/* port: the host's gametype's further options as this client last read them
+(the game modes layer's, source/game/game_modes.c: SWAT, Hardcore) */
+byte const *network_game_client_mode_options(
+	void)
+{
+	return network_game_client_extended_options;
+}
 
 /* the OpenCE game type the record plays that this build does not (its name
-for the player and the log), or NULL: Infection, Gun Game and SWAT on the
-Slayer engine, Hardcore on any (network_rules_extended_options_mode) */
+for the player and the log), or NULL: Infection and Gun Game on the Slayer
+engine (SWAT and Hardcore are played: source/game/game_modes.c,
+NETWORK_RULES_MODES_PLAYED) */
 static wchar_t const *network_game_client_unsupported_game_type(
 	struct network_game const *game,
 	char const **name)
 {
-	int hardcore;
-	int mode = network_rules_extended_options_mode(network_game_client_extended_options,
-		game->variant.game_engine_index == game_engine_slayer, game->variant.universal_variant.teams != 0, &hardcore);
+	static wchar_t text[96];
+	static wchar_t const head[] = L"Uses a game type\r\nChupathingy doesn't have yet:\r\n";
+	unsigned needed = network_rules_modes_needed(network_game_client_extended_options,
+		game->variant.game_engine_index, game->variant.universal_variant.teams != 0);
+	char const *unplayed = network_rules_modes_unplayed(needed);
+	long length = 0;
+	char const *character;
 
-	switch (mode)
-	{
-	case 1:
-		*name = "SWAT";
-		return L"Uses an OpenCE game type\r\nChupathingy doesn't have yet:\r\nSWAT.";
-	case 2:
-		*name = "Infection";
-		return L"Uses an OpenCE game type\r\nChupathingy doesn't have yet:\r\nInfection.";
-	case 3:
-		*name = "Gun Game";
-		return L"Uses an OpenCE game type\r\nChupathingy doesn't have yet:\r\nGun Game.";
-	}
-	if (hardcore)
-	{
-		*name = "Hardcore";
-		return L"Uses an OpenCE game type\r\nChupathingy doesn't have yet:\r\nHardcore.";
-	}
-	return NULL;
+	if (!unplayed)
+		return NULL;
+	*name = unplayed;
+	for (character = NULL; length < (long)NUMBEROF(head) - 1; length++)
+		text[length] = head[length];
+	for (character = unplayed; *character && length < (long)NUMBEROF(text) - 2; character++)
+		text[length++] = (wchar_t)*character;
+	text[length++] = L'.';
+	text[length] = 0;
+	return text;
 }
 
 /* port: a game of one of OpenCE's game types this build does not play is
@@ -1190,8 +1233,32 @@ static boolean network_game_client_leave_unsupported_game_type(
 	struct transport_address *source_address)
 {
 	char const *name = NULL;
-	wchar_t const *text = network_game_client_unsupported_game_type(game, &name);
+	wchar_t const *text;
 
+	/* (another project's game this build doesn't play: Firefight in its
+	engine slot, its take on a mode; said in the project's words) */
+	if (network_game_client_host_fork >= 0)
+	{
+		char reason[96];
+		static wchar_t wide[96];
+
+		if (network_rules_fork_refusal(network_game_client_host_fork, game->variant.game_engine_index, FALSE, 0,
+			network_game_client_host_fork_option, reason, (int)sizeof(reason)))
+		{
+			long length;
+
+			for (length = 0; reason[length] && length < (long)NUMBEROF(wide) - 1; length++)
+				wide[length] = (wchar_t)(unsigned char)reason[length];
+			wide[length] = 0;
+			network_event("cross-play: leaving the %s host's game (engine %d, option %d): %s",
+				network_rules_fork_name(network_game_client_host_fork), (int)game->variant.game_engine_index,
+				network_game_client_host_fork_option, reason);
+			display_error_text_when_main_menu_loaded(wide);
+			network_game_client_rejected_by_game(client, source_address, _rejection_code_game_is_closed);
+			return TRUE;
+		}
+	}
+	text = network_game_client_unsupported_game_type(game, &name);
 	if (!text)
 		return FALSE;
 	network_event("cross-play: leaving the host's game: it plays OpenCE's %s, which this build does not", name);
@@ -1225,8 +1292,12 @@ static boolean network_game_client_receive_game_settings_piece(
 	13,136 from 35, a newer version's by the table's layouts), either of the
 	first two for a host not known */
 	unsigned int host_version = network_game_client_settings_version();
+	/* port: or another project's plain game's, by its own layout at the
+	version (network_rules.h, "other projects' hosts") */
+	int fork = network_rules_settings_size_taken(host_version, piece->total_size) ? -1 :
+		network_rules_fork_settings(host_version, piece->total_size);
 
-	if (!network_rules_settings_size_taken(host_version, piece->total_size) ||
+	if ((fork < 0 && !network_rules_settings_size_taken(host_version, piece->total_size)) ||
 		piece->total_size > NETWORK_GAME_CLIENT_SETTINGS_MAXIMUM ||
 		piece->length > sizeof(piece->data) ||
 		piece->offset + piece->length > piece->total_size)
@@ -1264,14 +1335,34 @@ static boolean network_game_client_receive_game_settings_piece(
 
 				network_game_client_settings_staging_size = 0;
 				/* port: the host's MCC content digest, at the end of a 43 record
-				(mcc_identity.c) */
+				or of another project's recognized row (mcc_identity.c) */
 				mcc_identity_wire_record((unsigned char const *)&network_game_client_settings_staging,
-					(long)piece->total_size);
+					(long)piece->total_size, fork >= 0);
 				/* port: a record of 35 on made the older layout, its further
 				options kept; an older one's are the defaults. A host not
 				known that sends the newer is taken for one of 35. */
 				options_size = network_rules_settings_options_size(host_version,
 					piece->total_size);
+				if (fork != network_game_client_host_fork)
+				{
+					if (fork >= 0)
+						network_event("cross-play: the host plays a plain %s game (its record %u bytes, as %u)",
+							network_rules_fork_name(fork), (unsigned)piece->total_size, host_version);
+					network_game_client_host_fork = fork;
+				}
+				network_game_client_host_fork_option = -1;
+				if (fork >= 0)
+				{
+					/* (its option byte, read before the fold leaves the
+					options this build has) */
+					int at = network_rules_fork_option_at(fork);
+
+					options_size = network_rules_fork_options_size(fork);
+					if (at >= 0 && at < options_size)
+						network_game_client_host_fork_option =
+							((byte const *)&network_game_client_settings_staging)[NETWORK_GAME_CLIENT_SETTINGS_SIZE - 4 -
+							NETWORK_GAME_CLIENT_OPTIONS_SIZE + at];
+				}
 				if (options_size > NETWORK_GAME_CLIENT_OPTIONS_SIZE)
 				{
 					network_rules_settings_fold((byte *)&network_game_client_settings_staging, piece->total_size,
@@ -1804,6 +1895,10 @@ static boolean network_game_client_handle_message_server_add_player_ingame(
 					return TRUE;
 				}
 #endif
+				/* port: its name kept to what draws as one line of text, as
+				the names in the host's settings record are
+				(network_game_client_game_settings_updated) */
+				player_name_clean(player.name, NUMBEROF(player.name));
 				/* (the distributed netcode: a player this machine cannot add
 				does not end its game) */
 				if (!network_game_client_add_player_to_game(client, &player))

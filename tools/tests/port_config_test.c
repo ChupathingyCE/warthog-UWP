@@ -15,8 +15,18 @@ the C library (the test's SDL3/SDL.h and platform.h declare them).
 	                                         (config_menus_retired_pending)
 	port_config_test menus_retired_seen      config_menus_retired_seen, then
 	                                         as menus_retired
+	port_config_test metal_ask [yes|no]      prints "metal_ask=<0|1>"
+	                                         (config_metal_ask_pending), then
+	                                         config_metal_ask_answer with the
+	                                         answer given (HALO_METAL_ASK builds)
 	port_config_test duplicates              a setting or environment variable
 	                                         named twice ("duplicates=none")
+	port_config_test reset <setting>         config_reset, then as get
+	port_config_test tuning                  prints "tuning_summary=<summary>"
+	                                         (config_tuning_summary), the
+	                                         "tuning: at=map" line, and the
+	                                         Potato preset's knobs
+	                                         ("potato.<setting>=<value>")
 */
 
 #include "platform.h"
@@ -170,6 +180,31 @@ int main(int argc, char **argv)
 		index = 2;
 		argc = 3;
 	}
+	else if (argc >= 3 && !strcmp(argv[1], "reset"))
+	{
+		if (!config_reset(argv[2]))
+			printf("reset failed\n");
+		index = 2;
+		argc = 3;
+	}
+	else if (argc >= 2 && !strcmp(argv[1], "tuning"))
+	{
+		char summary[600];
+		const char *knob;
+		int knob_index;
+
+		config_tuning_summary(summary, sizeof(summary));
+		printf("tuning_summary=%s\n", summary);
+		config_tuning_log("map");
+		for (knob_index = 0; (knob = config_tuning_knob(knob_index)) != NULL; knob_index++)
+		{
+			const char *value = *knob ? config_tuning_preset_value("potato", knob) : NULL;
+
+			if (value)
+				printf("potato.%s=%s\n", knob, value);
+		}
+		return 0;
+	}
 	else if (argc >= 2 && !strcmp(argv[1], "pending"))
 	{
 		char changes[1024];
@@ -189,6 +224,15 @@ int main(int argc, char **argv)
 		printf("display.menus=%s\n", text);
 		return 0;
 	}
+#ifdef HALO_METAL_ASK
+	else if (argc >= 2 && !strcmp(argv[1], "metal_ask"))
+	{
+		printf("metal_ask=%d\n", config_metal_ask_pending());
+		if (argc >= 3)
+			config_metal_ask_answer(!strcmp(argv[2], "yes"));
+		return 0;
+	}
+#endif
 	else if (argc >= 3 && !strcmp(argv[1], "bench"))
 	{
 		/* config_changes called as the menus' glyph checks call it */
@@ -246,7 +290,7 @@ int main(int argc, char **argv)
 	}
 	else if (argc < 2 || strcmp(argv[1], "get"))
 	{
-		fprintf(stderr, "usage: port_config_test get <setting>... | write <setting> <value> | pending | answer <new|keep> | menus_retired | menus_retired_seen\n");
+		fprintf(stderr, "usage: port_config_test get <setting>... | write <setting> <value> | reset <setting> | tuning | pending | answer <new|keep> | menus_retired | menus_retired_seen\n");
 		return 2;
 	}
 	for (; index < argc; index++)

@@ -217,6 +217,53 @@ int posix_is_link(const char *path)
 	return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT);
 }
 
+static int directory_child_path(int descriptor, const char *name, wchar_t *path, DWORD capacity)
+{
+	HANDLE handle = (HANDLE)_get_osfhandle(descriptor);
+	DWORD length;
+	int name_length;
+
+	if (handle == INVALID_HANDLE_VALUE)
+	{
+		errno = EBADF;
+		return -1;
+	}
+	length = GetFinalPathNameByHandleW(handle, path, capacity, FILE_NAME_NORMALIZED);
+	if (!length || length + 1 >= capacity)
+		return fail();
+	if (length && path[length - 1] != L'\\')
+		path[length++] = L'\\';
+	name_length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name, -1,
+		path + length, (int)(capacity - length));
+	if (!name_length)
+		return fail();
+	return 0;
+}
+
+int posix_make_directory_at(int directory, const char *name)
+{
+	wchar_t path[32768];
+
+	if (directory_child_path(directory, name, path, 32768) != 0)
+		return -1;
+#if WINAPI_FAMILY == WINAPI_FAMILY_APP
+	return CreateDirectoryFromAppW(path, NULL) ? 0 : fail();
+#else
+	return CreateDirectoryW(path, NULL) ? 0 : fail();
+#endif
+}
+
+int posix_is_link_at(int directory, const char *name)
+{
+	wchar_t path[32768];
+	DWORD attributes;
+
+	if (directory_child_path(directory, name, path, 32768) != 0)
+		return 0;
+	attributes = GetFileAttributesW(path);
+	return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT);
+}
+
 int posix_rename_directory(const char *from, const char *to)
 {
 	/* (MoveFileA never replaces what is there, and moves within a volume
@@ -226,6 +273,36 @@ int posix_rename_directory(const char *from, const char *to)
 		!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, to, -1, destination, 32768))
 		return fail();
 	return MoveFileFromAppW(source, destination) ? 0 : fail();
+}
+
+int posix_sync(int descriptor)
+{
+	/* (_commit is FlushFileBuffers on the descriptor's handle) */
+	return _commit(descriptor);
+}
+
+int posix_replace_file(const char *from, const char *to)
+{
+	int attempt;
+
+	/* (a virus scanner, the search indexer or a backup program can hold
+	either file open for a moment without sharing its deletion, and the
+	move is then refused: it is tried again for up to half a second) */
+	for (attempt = 0; ; attempt++)
+	{
+		DWORD error;
+
+		if (MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+			return 0;
+		error = GetLastError();
+		if (attempt >= 10 ||
+			(error != ERROR_ACCESS_DENIED && error != ERROR_SHARING_VIOLATION && error != ERROR_LOCK_VIOLATION))
+		{
+			break;
+		}
+		Sleep(50);
+	}
+	return fail();
 }
 
 int posix_make_directory(const char *path)

@@ -53,6 +53,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 #include "../src/settings_rows.h"
 #include "../src/guide_layout.h"
 #include "guide_workshop.h"
+#include "halo_ui_pointer.h"
 #include "mcc_maps.h"
 
 /* menu_functions.c's: PLAY handed to the menus' own flows */
@@ -83,9 +84,13 @@ void platform_open_url(char const *url);
 
 #define MCC_STORE_PAGE "https://store.steampowered.com/app/976730"
 
+/* the list's width beside the item's page: its share of the Guide's body
+(guide_layout_columns), set as it is drawn */
+static float list_width_now = 262;
+#define LIST_WIDTH list_width_now
+
 enum
 {
-	LIST_WIDTH = 262,
 	ROW_HEIGHT = 30,
 	/* SEARCH, SHOW, SORT, STEAM, RETRY and PAGE: one line */
 	CONTROL_HEIGHT = 22,
@@ -221,9 +226,11 @@ static struct
 	/* PLAY couldn't open its screen: the item and when */
 	char play_failed_id[WORKSHOP_BROWSER_ID_SIZE];
 	unsigned long play_failed_time;
-	/* the chosen item's description as plain text, and whose it is */
+	/* the chosen item's description as plain text, whose it is, and
+	whether it is the whole of it (workshop_browser_description's) */
 	char plain_id[WORKSHOP_BROWSER_ID_SIZE];
-	char plain[WORKSHOP_BROWSER_DESCRIPTION_SIZE];
+	char plain[WORKSHOP_BROWSER_FULL_DESCRIPTION_SIZE];
+	boolean plain_whole;
 	/* SEARCH's text box: typing into it (enter keeps, escape drops) */
 	boolean searching;
 	char search[64];
@@ -244,6 +251,9 @@ static struct
 	it took the focus (guide_layout_marquee) */
 	int marquee_key;
 	unsigned long marquee_time, marquee_drawn;
+	/* the list's and the description's scroll bars, as last drawn, for the
+	mouse (guide_layout_scroll_bar_pointer) */
+	struct guide_scroll_bar list_bar, description_bar;
 } workshop_view;
 
 /* ---------- private code */
@@ -896,6 +906,22 @@ static void text_line(int kind, float x, float y, float width, int align, char c
 	ui_style_text(kind, x, y, align, shown);
 }
 
+/* an item's line of facts and its author's name, as much as fits with the
+name whole: "Kind - 48 MB - by Name", else without the size, else the name
+alone (cut only when even that is too wide) */
+static void facts_line(int kind, float x, float y, float width, char const *what, char const *size,
+	char const *author)
+{
+	char line[160];
+
+	snprintf(line, sizeof(line), "%s%s%s%s%s", what, size[0] ? " - " : "", size, author[0] ? " - by " : "", author);
+	if (author[0] && kind_width(kind, line) > width + 0.5f && size[0])
+		snprintf(line, sizeof(line), "%s - by %s", what, author);
+	if (author[0] && kind_width(kind, line) > width + 0.5f)
+		snprintf(line, sizeof(line), "by %s", author);
+	text_line(kind, x, y, width, UI_ALIGN_LEFT, line);
+}
+
 /* (a focused line not drawn for this long lost the focus in between) */
 #define MARQUEE_GAP 250
 
@@ -1386,6 +1412,9 @@ void guide_workshop_update(boolean showing)
 	settings_rows_set_workshop_offered(workshop_browser_offered());
 	workshop_browser_folder_follow();
 	link_follow();
+	/* (a cancelled download's part deleted once it lets go, with the Guide
+	shut too: a join's CANCEL) */
+	steam_link_discard_follow();
 	/* (the on-screen keyboard done: its words searched, the Guide back on WORKSHOP) */
 #if defined(HALO_CONSOLE_MAP_BROWSER) || defined(HALO_MAP_LIST)
 	if (workshop_view.keyboard && !virtual_keyboard_active())
@@ -1511,26 +1540,36 @@ static void sort_step(short step)
 	workshop_view.first = 0;
 }
 
-void guide_workshop_side(short step)
+boolean guide_workshop_side_offered(void)
 {
 	if (workshop_view.searching || workshop_view.page)
-		return;
+		return TRUE;
+	rows_sync();
+	return workshop_view.row_kind[workshop_view.row] == _row_show || workshop_view.row_kind[workshop_view.row] == _row_sort ||
+		workshop_view.row_kind[workshop_view.row] == _row_page;
+}
+
+boolean guide_workshop_side(short step)
+{
+	/* (searching, or an item's page: the d-pad's left and right are its own) */
+	if (workshop_view.searching || workshop_view.page)
+		return TRUE;
 	rows_sync();
 	switch (workshop_view.row_kind[workshop_view.row])
 	{
 	case _row_show:
 		show_step(step);
-		break;
+		return TRUE;
 	case _row_sort:
 		sort_step(step);
-		break;
+		return TRUE;
 	case _row_page:
 		guide_workshop_page_step(step);
 		/* (the focus stays on PAGE for another turn) */
 		workshop_view.focus_first_item = FALSE;
-		break;
+		return TRUE;
 	default:
-		break;
+		return FALSE;
 	}
 }
 
@@ -1647,6 +1686,33 @@ boolean guide_workshop_wheel(short x, short y, short steps)
 	return FALSE;
 }
 
+boolean guide_workshop_scroll_pointer(struct halo_ui_pointer const *pointer)
+{
+	int taken_list = 0, taken_description = 0, scroll;
+	boolean pressed = pointer->left_clicks > 0;
+
+	/* (the list: its rows move, the focus where it was, as the wheel) */
+	scroll = guide_layout_scroll_bar_pointer(&workshop_view.list_bar, workshop_view.first, pointer->x, pointer->y,
+		pointer->left_down, pressed, pointer->click_x, pointer->click_y, &taken_list);
+	if (scroll >= 0)
+	{
+		workshop_view.first = (short)scroll;
+		workshop_view.follow = FALSE;
+	}
+	scroll = guide_layout_scroll_bar_pointer(&workshop_view.description_bar, workshop_view.description_scroll,
+		pointer->x, pointer->y, pointer->left_down, pressed && !taken_list, pointer->click_x, pointer->click_y,
+		&taken_description);
+	if (scroll >= 0)
+		workshop_view.description_scroll = (short)scroll;
+	return taken_list || taken_description;
+}
+
+void guide_workshop_scroll_release(void)
+{
+	workshop_view.list_bar.hover = workshop_view.list_bar.dragging = 0;
+	workshop_view.description_bar.hover = workshop_view.description_bar.dragging = 0;
+}
+
 boolean guide_workshop_click(short x, short y)
 {
 	if (!over_description(x, y) || workshop_view.description_count <= workshop_view.description_shown)
@@ -1712,12 +1778,29 @@ char const *guide_workshop_prompt(void)
 	if (workshop_view.searching)
 		return "SEARCH";
 	if (workshop_view.page)
-		return workshop_view.description_on ? "BUTTONS" : "SELECT";
+	{
+		short options[MAXIMUM_OPTIONS], count;
+		short option;
+
+		if (workshop_view.description_on)
+			return "BUTTONS";
+		/* (the button chosen: its own word, GET, PLAY, REMOVE) */
+		rows_sync();
+		count = options_of(chosen(), workshop_view.row_view[workshop_view.row], options);
+		if (workshop_view.option < 0 || workshop_view.option >= count)
+			return NULL;
+		option = options[workshop_view.option];
+		if (option == _option_open_steam)
+			return "OPEN";
+		if (option == _option_steam_maps)
+			return "CHANGE";
+		return option_label(workshop_view.row_view[workshop_view.row], option);
+	}
 	switch (workshop_view.row_kind[workshop_view.row])
 	{
 	case _row_show:
 	case _row_sort: return "CHANGE";
-	case _row_page: return "NEXT PAGE";
+	case _row_page: return workshop_browser_page_offered(1) ? "NEXT PAGE" : "PREVIOUS";
 	case _row_search: return "SEARCH";
 	case _row_steam: return "LINK";
 	case _row_retry: return "RETRY";
@@ -1732,15 +1815,27 @@ boolean guide_workshop_in_page(void)
 
 /* ---------- drawing */
 
-/* the chosen item's description as plain text (Steam's markup stripped),
-made once an item */
+/* the chosen item's description as plain text (Steam's markup stripped):
+the whole of it from Steam's details, else the item's own start of it;
+made once an item, again once the whole of it comes */
 static char const *plain_description(struct workshop_browser_item const *item)
 {
-	if (strcmp(workshop_view.plain_id, item->id) || !workshop_view.plain[0])
+	static char whole[WORKSHOP_BROWSER_FULL_DESCRIPTION_SIZE];
+	boolean same = !strcmp(workshop_view.plain_id, item->id) && workshop_view.plain[0];
+
+	if (same && workshop_view.plain_whole)
+		return workshop_view.plain;
+	if (!item->setup && workshop_browser_description(item->id, whole, (int)sizeof(whole)))
 	{
-		snprintf(workshop_view.plain_id, sizeof(workshop_view.plain_id), "%s", item->id);
+		workshop_view.plain_whole = TRUE;
+		guide_layout_plain(whole, workshop_view.plain, sizeof(workshop_view.plain));
+	}
+	else if (!same)
+	{
+		workshop_view.plain_whole = FALSE;
 		guide_layout_plain(item->description, workshop_view.plain, sizeof(workshop_view.plain));
 	}
+	snprintf(workshop_view.plain_id, sizeof(workshop_view.plain_id), "%s", item->id);
 	return workshop_view.plain;
 }
 
@@ -1793,7 +1888,7 @@ their place), then, for a pack, the maps in it (the installed item's, from
 the map catalog: mcc_maps\<id>\...) */
 static char const *page_text(struct workshop_browser_item const *item)
 {
-	static char text[WORKSHOP_BROWSER_DESCRIPTION_SIZE + 1024];
+	static char text[WORKSHOP_BROWSER_FULL_DESCRIPTION_SIZE + 1024];
 	char prefix[WORKSHOP_BROWSER_ID_SIZE + 16];
 	short index, count, maps = 0;
 	size_t length;
@@ -1837,16 +1932,24 @@ static char const *page_text(struct workshop_browser_item const *item)
 /* the description's box: its lines from the first scrolled to, a bar at its
 right when they don't all show (the words kept clear of it), its edge lit
 while it has the focus */
-#define DESCRIPTION_MAXIMUM_LINES 160
+#define DESCRIPTION_MAXIMUM_LINES 640
 #define DESCRIPTION_BAR 3.0f
 #define DESCRIPTION_BAR_ROOM 10.0f
 
 static void description_render(struct workshop_browser_item const *item, struct guide_rect box, short lines)
 {
 	static char wrapped[DESCRIPTION_MAXIMUM_LINES][GUIDE_LAYOUT_LINE_SIZE];
+	/* (wrapped again only when the words, the width or the font's measure
+	change: a whole description is thousands of measures) */
+	static unsigned long wrapped_hash;
+	static float wrapped_width = -1.0f, wrapped_probe = -1.0f;
+	static int wrapped_count;
 	struct guide_rect track, thumb;
 	int count, index;
 	float y = box.y, width = box.width - DESCRIPTION_BAR_ROOM;
+	char const *text;
+	unsigned long hash = 5381;
+	float probe = measure_font((void *)(intptr_t)UI_FONT_MENU, DESCRIPTION_SIZE, "Halo");
 
 	if (strcmp(workshop_view.description_id, item->id))
 	{
@@ -1854,8 +1957,18 @@ static void description_render(struct workshop_browser_item const *item, struct 
 		workshop_view.description_scroll = 0;
 		workshop_view.description_on = FALSE;
 	}
-	count = guide_layout_wrap(page_text(item), width, DESCRIPTION_SIZE, measure_font, (void *)(intptr_t)UI_FONT_MENU,
-		DESCRIPTION_MAXIMUM_LINES, wrapped, NULL);
+	text = page_text(item);
+	for (index = 0; text[index]; index++)
+		hash = hash * 33 + (unsigned char)text[index];
+	if (hash != wrapped_hash || width != wrapped_width || probe != wrapped_probe)
+	{
+		wrapped_count = guide_layout_wrap(text, width, DESCRIPTION_SIZE, measure_font, (void *)(intptr_t)UI_FONT_MENU,
+			DESCRIPTION_MAXIMUM_LINES, wrapped, NULL);
+		wrapped_hash = hash;
+		wrapped_width = width;
+		wrapped_probe = probe;
+	}
+	count = wrapped_count;
 	workshop_view.description_count = (short)count;
 	workshop_view.description_shown = lines;
 	workshop_view.description_scroll = (short)guide_layout_scroll_clamp(workshop_view.description_scroll, count, lines);
@@ -1878,9 +1991,19 @@ static void description_render(struct workshop_browser_item const *item, struct 
 	track.height = lines * DESCRIPTION_LINE - 2;
 	if (guide_layout_scroll_thumb(track, count, lines, workshop_view.description_scroll, 8.0f, &thumb))
 	{
+		struct guide_scroll_bar *bar = &workshop_view.description_bar;
+
+		bar->track = track;
+		bar->thumb = thumb;
+		bar->count = count;
+		bar->shown = lines;
 		ui_overlay_rect(track.x, track.y, track.width, track.height, 1.5f, 0xFFFFFF1F);
-		ui_overlay_rect(thumb.x, thumb.y, thumb.width, thumb.height, 1.5f,
-			workshop_view.description_on && workshop_view.page ? COLOR_VALUE : 0xFFFFFF80);
+		/* (under the pointer or dragged: wider and brighter) */
+		if (bar->hover)
+			ui_overlay_rect(thumb.x - 1, thumb.y, thumb.width + 2, thumb.height, 2.0f, COLOR_VALUE);
+		else
+			ui_overlay_rect(thumb.x, thumb.y, thumb.width, thumb.height, 1.5f,
+				workshop_view.description_on && workshop_view.page ? COLOR_VALUE : 0xFFFFFF80);
 	}
 }
 
@@ -1939,17 +2062,21 @@ static void heading_render(float left, float top, short status)
 	float right = left + LIST_WIDTH;
 	int busy = workshop_browser_busy_seconds();
 
-	if (workshop_browser_filter() != WORKSHOP_FILTER_INSTALLED)
-		snprintf(heading, sizeof(heading), "MCC WORKSHOP - PAGE %d", workshop_browser_page());
-	else
+	if (workshop_browser_filter() == WORKSHOP_FILTER_INSTALLED)
 		snprintf(heading, sizeof(heading), "MCC WORKSHOP");
+	else if (workshop_browser_page_count() > 0)
+		snprintf(heading, sizeof(heading), "MCC WORKSHOP - PAGE %d OF %d", workshop_browser_page(),
+			workshop_browser_page_count());
+	else
+		snprintf(heading, sizeof(heading), "MCC WORKSHOP - PAGE %d", workshop_browser_page());
 	ui_style_text(UI_TEXT_HEADING, left, top, UI_ALIGN_LEFT, heading);
 	word[0] = 0;
+	/* (also when the page asked for failed and the list kept the one before) */
 	if (status == WORKSHOP_LIST_LOADING)
 		snprintf(word, sizeof(word), "Loading");
-	else if (status == WORKSHOP_LIST_FAILED && busy)
+	else if (workshop_browser_list_why()[0] && busy)
 		snprintf(word, sizeof(word), "Steam busy, %ds", busy);
-	else if (status == WORKSHOP_LIST_FAILED)
+	else
 		snprintf(word, sizeof(word), "%s", workshop_browser_list_why());
 	if (word[0])
 		ui_style_text(UI_TEXT_LABEL, right, top + 1, UI_ALIGN_RIGHT, word);
@@ -2036,7 +2163,10 @@ static void control_render(short row, float left, float y, boolean on,
 		row_arrows(row, left, y, LIST_WIDTH, CONTROL_HEIGHT, value, target);
 		return;
 	case _row_page:
-		snprintf(value, sizeof(value), "%d", workshop_browser_page());
+		if (workshop_browser_page_count() > 0)
+			snprintf(value, sizeof(value), "%d OF %d", workshop_browser_page(), workshop_browser_page_count());
+		else
+			snprintf(value, sizeof(value), "%d", workshop_browser_page());
 		ui_style_setting(left, y, LIST_WIDTH, CONTROL_HEIGHT, 0.9f, "PAGE", NULL, value, on);
 		row_arrows(row, left, y, LIST_WIDTH, CONTROL_HEIGHT, value, target);
 		return;
@@ -2045,11 +2175,13 @@ static void control_render(short row, float left, float y, boolean on,
 	}
 }
 
-static void item_row_render(short row, float left, float y, boolean on)
+/* on: the row with the focus; chosen: the item whose page is open beside
+the list, the focus on its page */
+static void item_row_render(short row, float left, float y, boolean on, boolean chosen)
 {
 	struct workshop_browser_item const *item = row_item(row);
 	short view = workshop_view.row_view[row];
-	char line[160], shown[GUIDE_LAYOUT_LINE_SIZE];
+	char shown[GUIDE_LAYOUT_LINE_SIZE];
 	char const *state;
 	float state_width;
 
@@ -2057,20 +2189,18 @@ static void item_row_render(short row, float left, float y, boolean on)
 		return;
 	state = item_word(item, view);
 	state_width = state[0] ? ui_overlay_text_width(UI_FONT_MENU, 8.0f, state) + 8 : 0;
-	ui_style_row(left, y, LIST_WIDTH, ROW_HEIGHT, on);
+	if (chosen && !on)
+		ui_style_row_chosen(left, y, LIST_WIDTH, ROW_HEIGHT);
+	else
+		ui_style_row(left, y, LIST_WIDTH, ROW_HEIGHT, on);
 	if (on)
 		text_line_focused(UI_TEXT_NAME, left + 10, y + 3, LIST_WIDTH - 20, UI_ALIGN_LEFT, shown_title(item), 1 + row);
 	else
 		text_line(UI_TEXT_NAME, left + 10, y + 3, LIST_WIDTH - 20, UI_ALIGN_LEFT, shown_title(item));
 	/* (an author's name of letters the font lacks: left out, as a title's) */
 	ui_overlay_text_shown(UI_FONT_MENU, item->author, shown, sizeof(shown));
-	if (item->setup)
-		snprintf(line, sizeof(line), "%s", "Setup");
-	else if (shown[0])
-		snprintf(line, sizeof(line), "%s - %s", workshop_browser_kind_name(item->kind), shown);
-	else
-		snprintf(line, sizeof(line), "%s", workshop_browser_kind_name(item->kind));
-	text_line(UI_TEXT_STATUS, left + 10, y + 17, LIST_WIDTH - 20 - state_width, UI_ALIGN_LEFT, line);
+	facts_line(UI_TEXT_STATUS, left + 10, y + 17, LIST_WIDTH - 20 - state_width,
+		item->setup ? "Setup" : workshop_browser_kind_name(item->kind), "", shown);
 	ui_overlay_text(UI_FONT_MENU, 8.0f, left + LIST_WIDTH - 10, y + 17, UI_ALIGN_RIGHT, item_color(item, view), state);
 }
 
@@ -2110,7 +2240,7 @@ static void list_render(float left, float top, float bottom,
 		boolean on = row == workshop_view.row && !workshop_view.page;
 
 		if (workshop_view.row_kind[row] == _row_item)
-			item_row_render(row, left, y, on);
+			item_row_render(row, left, y, on, workshop_view.page && row == page_row());
 		else
 			control_render(row, left, y, on, target);
 		if (target)
@@ -2150,8 +2280,18 @@ static void list_render(float left, float top, float bottom,
 		if (guide_layout_scroll_thumb(track, workshop_view.row_count, workshop_view.shown_rows, workshop_view.first,
 			10.0f, &thumb))
 		{
+			struct guide_scroll_bar *bar = &workshop_view.list_bar;
+
+			bar->track = track;
+			bar->thumb = thumb;
+			bar->count = workshop_view.row_count;
+			bar->shown = workshop_view.shown_rows;
 			ui_overlay_rect(track.x, track.y, track.width, track.height, 1.5f, 0xFFFFFF1A);
-			ui_overlay_rect(thumb.x, thumb.y, thumb.width, thumb.height, 1.5f, 0xFFFFFF80);
+			/* (under the pointer or dragged: wider and brighter) */
+			if (bar->hover)
+				ui_overlay_rect(thumb.x - 1, thumb.y, thumb.width + 2, thumb.height, 2.0f, COLOR_VALUE);
+			else
+				ui_overlay_rect(thumb.x, thumb.y, thumb.width, thumb.height, 1.5f, 0xFFFFFF80);
 		}
 	}
 }
@@ -2164,7 +2304,7 @@ static void page_render(short row, float x, float top, float width, float bottom
 	struct guide_rect pane = { x, top, width, bottom - top };
 	struct guide_page_layout layout;
 	short options[MAXIMUM_OPTIONS], option_count, index;
-	char note_text[96], line[160], size[24], shown[GUIDE_LAYOUT_LINE_SIZE];
+	char note_text[96], size[24], shown[GUIDE_LAYOUT_LINE_SIZE];
 	float bar, state_width;
 	char const *note, *state;
 	boolean live = row == workshop_view.row;
@@ -2182,15 +2322,14 @@ static void page_render(short row, float x, float top, float width, float bottom
 		text_line(UI_TEXT_TITLE, layout.title.x, layout.title.y, layout.title.width, UI_ALIGN_LEFT, shown_title(item));
 	/* (its kind and size, its author, and where it stands) */
 	workshop_browser_size_text(item->size, size, sizeof(size));
+	state_width = state[0] ? ui_overlay_text_width(UI_FONT_MENU, 9.0f, state) + 8 : 0;
 	{
 		char author[WORKSHOP_BROWSER_AUTHOR_SIZE];
 
 		ui_overlay_text_shown(UI_FONT_MENU, item->author, author, sizeof(author));
-		snprintf(line, sizeof(line), "%s%s%s%s%s", item->setup ? "Setup" : workshop_browser_kind_name(item->kind),
-			size[0] ? " - " : "", size, author[0] ? " - by " : "", author);
+		facts_line(UI_TEXT_LINE, layout.status.x, layout.status.y, layout.status.width - state_width,
+			item->setup ? "Setup" : workshop_browser_kind_name(item->kind), size, author);
 	}
-	state_width = state[0] ? ui_overlay_text_width(UI_FONT_MENU, 9.0f, state) + 8 : 0;
-	text_line(UI_TEXT_LINE, layout.status.x, layout.status.y, layout.status.width - state_width, UI_ALIGN_LEFT, line);
 	ui_overlay_text(UI_FONT_MENU, 9.0f, layout.status.x + layout.status.width, layout.status.y + 1, UI_ALIGN_RIGHT,
 		item_color(item, view), state);
 	/* (its picture in its box, the item's own or Steam's; until it comes, or
@@ -2280,11 +2419,23 @@ static void page_render(short row, float x, float top, float width, float bottom
 void guide_workshop_render(float left, float top, float right, float bottom,
 	void (*target)(float x0, float y0, float x1, float y1, short kind, short index))
 {
-	float x = left + LIST_WIDTH + 12, width = right - x;
+	float x, width;
 	short shown_page;
+
+	{
+		struct guide_rect body = { left, top, right - left, bottom - top }, list, page;
+
+		guide_layout_columns(body, 12.0f, 0.53f, 190.0f, &list, &page);
+		list_width_now = list.width;
+	}
+	x = left + LIST_WIDTH + 12;
+	width = right - x;
 
 	rows_sync();
 	workshop_view.description_x0 = workshop_view.description_x1 = 0;
+	/* (each bar there only while drawn this frame) */
+	workshop_view.list_bar.thumb.height = 0;
+	workshop_view.description_bar.thumb.height = 0;
 	list_render(left, top, bottom, target);
 	/* the chosen item's page (the last one chosen while the focus is above
 	the items) */

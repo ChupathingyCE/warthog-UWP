@@ -24,7 +24,11 @@
 /* port: chester's MCC pause menus build tag data in host memory, which a
 64-bit build's tags cannot name (cseries/xbox_address.h), and add to the
 GulchCE menus; Chupathingy's own pause menu stays with MCC maps until they
-are ported (HALO_MCC_PAUSE_MENUS, which no build defines) */
+are ported (HALO_MCC_PAUSE_MENUS, which no build defines)
+
+Parked, not dead: this is MCC's co-op and multiplayer pause menu, from
+chester (GulchCE), kept here until it is ported. mcc_pause.c's builders are
+its, and are parked with it. */
 #ifdef HALO_MCC_PAUSE_MENUS
 #define MCC_PAUSE_MAX_ART 64
 struct mcc_pause_instance {
@@ -309,7 +313,7 @@ long mcc_pause_runtime_screen(short local_count, boolean first_player)
     network=game_connection()==_game_connection_network_server || game_connection()==_game_connection_network_client;
     host=global_network_game_server_get()!=NULL;
     if(global_scenario->type==1) teams=game_engine_get_variant()->universal_variant.teams;
-    mcc_pause_friendly_fire(config_boolean("network.coop_own_friendly_fire"));
+    mcc_pause_friendly_fire(mcc_ui_coop_friendly_fire_on());
     return mcc_pause_select(global_scenario->type==0,network,host,teams,local_count,first_player);
 }
 #else
