@@ -149,7 +149,7 @@ def generate_uwp_build(n: Writer, sln: Any) -> None:
         "-DHALO_CUSTOM_EDITION=1", "-DHALO_MAP_LIST=1", *game_browser_defines(sln),
         "-DHALO_GUEST_IMAGE_BASE=0x70000000u",
         "-DHALO_XBOX_UWP=1", "-DHALO_DELTA_PLATFORM=_delta_platform_xbox_uwp",
-        "-DHALO_CONSOLE_NO_STUBBS=1", "-DHALO_MCC=0",
+        "-DHALO_CONSOLE_NO_STUBBS=1", "-DHALO_MCC=1",
         "-nostdinc", "-fshort-wchar",
         "-fno-stack-protector", "-fno-unwind-tables",
         "-fno-asynchronous-unwind-tables", "-femulated-tls",

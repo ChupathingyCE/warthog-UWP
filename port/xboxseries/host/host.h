@@ -39,6 +39,8 @@ int host_memory_initialize(uint32_t image_base, uint32_t image_size);
 void *host_low_map(size_t size, int protection);
 void host_low_unmap(void *address, size_t size);
 int host_low_owns(uintptr_t address, size_t size);
+long long GUEST_ABI host_mcc_memory_reserve(unsigned int address, unsigned int size);
+int GUEST_ABI host_mcc_memory_release(unsigned int address, unsigned int size);
 long GUEST_ABI host_guest_mmap(uint64_t address, uint64_t size, int protection, int flags, int fd, int64_t offset);
 long GUEST_ABI host_guest_munmap(uint64_t address, uint64_t size);
 long GUEST_ABI host_guest_mprotect(uint64_t address, uint64_t size, int protection);

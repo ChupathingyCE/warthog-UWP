@@ -473,7 +473,7 @@ extern "C" int SDL_main(int, char **) {
             NULL);
         return 2;
     }
-    for (const wchar_t *folder : {L"maps_ce", L"maps_md", L"maps_pc"}) {
+    for (const wchar_t *folder : {L"maps_ce", L"maps_md", L"maps_pc", L"maps_mcc", L"maps_spv3", L"maps_os"}) {
         std::error_code folder_error;
         std::filesystem::create_directories(selected_data / folder, folder_error);
         if (folder_error)

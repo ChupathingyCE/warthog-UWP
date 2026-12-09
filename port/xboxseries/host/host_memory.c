@@ -11,6 +11,8 @@
 #define MAX_POOLS 20
 #define CUSTOM_EDITION_CACHE_BASE 0x40440000ULL
 #define CUSTOM_EDITION_CACHE_SIZE 0x01700000ULL
+#define MCC_TAG_BASE 0x50000000ULL
+#define MCC_TAG_SIZE 0x04000000ULL
 
 struct pool {
     uintptr_t base;
@@ -22,6 +24,8 @@ static int pool_count;
 static SRWLOCK memory_lock = SRWLOCK_INIT;
 static uintptr_t window_base, window_end, image_base, image_end;
 static uintptr_t custom_edition_base, custom_edition_end;
+static uintptr_t mcc_window_base = MCC_TAG_BASE;
+static int mcc_window_reserved, mcc_window_active;
 
 static size_t round_page(size_t value) { return (value + 0xfff) & ~(size_t)0xfff; }
 static int in_range(uintptr_t a, size_t n, uintptr_t lo, uintptr_t hi) { return a >= lo && a + n >= a && a + n <= hi; }
@@ -60,6 +64,58 @@ int host_memory_initialize(uint32_t base, uint32_t size) {
                   GetLastError());
         return -1;
     }
+    if (reserve_fixed(MCC_TAG_BASE, MCC_TAG_SIZE) == 0)
+        mcc_window_reserved = 1;
+    else
+        host_logf(HOST_LOG_WARN, "MCC tag window unavailable at %08x (error %lu)",
+                  (unsigned)MCC_TAG_BASE, GetLastError());
+    return 0;
+}
+
+long long GUEST_ABI host_mcc_memory_reserve(unsigned int address, unsigned int size) {
+    if ((address & 0xffffu) || size != MCC_TAG_SIZE ||
+        address < 0x42000000u || address > 0x70000000u)
+        return -22;
+    AcquireSRWLockExclusive(&memory_lock);
+    if (mcc_window_active) {
+        ReleaseSRWLockExclusive(&memory_lock);
+        return -16;
+    }
+    if (mcc_window_base != address || !mcc_window_reserved) {
+        if (mcc_window_reserved)
+            VirtualFree((void *)mcc_window_base, 0, MEM_RELEASE);
+        mcc_window_base = address;
+        mcc_window_reserved = reserve_fixed(address, MCC_TAG_SIZE) == 0;
+    }
+    if (!mcc_window_reserved) {
+        ReleaseSRWLockExclusive(&memory_lock);
+        host_logf(HOST_LOG_WARN, "MCC tag window reservation failed at %08x (error %lu)", address, GetLastError());
+        return -12;
+    }
+    if (!VirtualAllocFromApp((void *)mcc_window_base, MCC_TAG_SIZE, MEM_COMMIT, PAGE_READWRITE)) {
+        ReleaseSRWLockExclusive(&memory_lock);
+        host_logf(HOST_LOG_WARN, "MCC tag window commit failed (error %lu)", GetLastError());
+        return -12;
+    }
+    mcc_window_active = 1;
+    ReleaseSRWLockExclusive(&memory_lock);
+    return address;
+}
+
+int GUEST_ABI host_mcc_memory_release(unsigned int address, unsigned int size) {
+    if (size != MCC_TAG_SIZE)
+        return -22;
+    AcquireSRWLockExclusive(&memory_lock);
+    if (!mcc_window_active || address != mcc_window_base) {
+        ReleaseSRWLockExclusive(&memory_lock);
+        return -22;
+    }
+    if (!VirtualFree((void *)mcc_window_base, MCC_TAG_SIZE, MEM_DECOMMIT)) {
+        ReleaseSRWLockExclusive(&memory_lock);
+        return -12;
+    }
+    mcc_window_active = 0;
+    ReleaseSRWLockExclusive(&memory_lock);
     return 0;
 }
 

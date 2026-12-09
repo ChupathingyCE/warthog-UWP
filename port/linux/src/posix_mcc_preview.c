@@ -9,6 +9,13 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#if defined(WINAPI_FAMILY) && WINAPI_FAMILY != WINAPI_FAMILY_DESKTOP_APP
+#define MCC_PREVIEW_UWP 1
+static int wide_path(const char *source, wchar_t *target, int capacity)
+{
+    return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, source, -1, target, capacity) > 0;
+}
+#endif
 #else
 #include <dirent.h>
 #include <fcntl.h>
@@ -42,7 +49,12 @@ int posix_mcc_preview_read(const char *root, const char *relative, void *buffer,
     int result = 0;
 #ifdef _WIN32
     HANDLE handle = INVALID_HANDLE_VALUE, parent;
-    char path[2048], canonical_root[2048], canonical_file[2048];
+    char path[2048];
+#ifdef MCC_PREVIEW_UWP
+    wchar_t wide[2048], wide_root[2048], wide_file[2048];
+#else
+    char canonical_root[2048], canonical_file[2048];
+#endif
     DWORD size, got, length, attributes;
     LARGE_INTEGER bytes;
     size_t used;
@@ -53,14 +65,32 @@ int posix_mcc_preview_read(const char *root, const char *relative, void *buffer,
 #endif
     if (!root || !relative || !*relative || !buffer || !capacity || capacity > 8*1024*1024) return 0;
 #ifdef _WIN32
+#ifdef MCC_PREVIEW_UWP
+    if (!wide_path(root, wide, 2048)) return 0;
+    { CREATEFILE2_EXTENDED_PARAMETERS options = { sizeof(options), FILE_ATTRIBUTE_NORMAL,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, 0, NULL };
+      parent = CreateFile2(wide, FILE_READ_ATTRIBUTES, FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
+          OPEN_EXISTING, &options); }
+#else
     parent = CreateFileA(root, FILE_READ_ATTRIBUTES, FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
         NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+#endif
     if (parent == INVALID_HANDLE_VALUE) return 0;
+#ifdef MCC_PREVIEW_UWP
+    length = GetFinalPathNameByHandleW(parent, wide_root, 2048, FILE_NAME_NORMALIZED);
+    if (!length || length >= 2047) { CloseHandle(parent); return 0; }
+#else
     length = GetFinalPathNameByHandleA(parent, canonical_root, sizeof(canonical_root), FILE_NAME_NORMALIZED);
+#endif
     CloseHandle(parent);
+#ifdef MCC_PREVIEW_UWP
+    while (length && wide_root[length-1] == L'\\') length--;
+    wide_root[length++] = L'\\'; wide_root[length] = 0;
+#else
     if (!length || length >= sizeof(canonical_root)-1) return 0;
     while (length && canonical_root[length-1] == '\\') length--;
     canonical_root[length++] = '\\'; canonical_root[length] = 0;
+#endif
     if (strlen(root) >= sizeof(path)) return 0;
     strcpy(path, root);
 #else
@@ -78,8 +108,15 @@ int posix_mcc_preview_read(const char *root, const char *relative, void *buffer,
         used = strlen(path);
         if (used + n + 2 > sizeof(path)) goto done;
         path[used++] = '\\'; memcpy(path+used, part, n+1);
+#ifdef MCC_PREVIEW_UWP
+        if (!wide_path(path, wide, 2048)) goto done;
+        { CREATEFILE2_EXTENDED_PARAMETERS options = { sizeof(options), FILE_ATTRIBUTE_NORMAL,
+            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, 0, NULL };
+          handle = CreateFile2(wide, GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, &options); }
+#else
         handle = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
             FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS, NULL);
+#endif
         if (handle == INVALID_HANDLE_VALUE) goto done;
         { BY_HANDLE_FILE_INFORMATION info;
           if (!GetFileInformationByHandle(handle, &info)) goto done;
@@ -109,8 +146,13 @@ int posix_mcc_preview_read(const char *root, const char *relative, void *buffer,
     }
 #ifdef _WIN32
     if (GetFileType(handle) != FILE_TYPE_DISK || !GetFileSizeEx(handle,&bytes) || bytes.QuadPart <= 0 || bytes.QuadPart > capacity) goto done;
+#ifdef MCC_PREVIEW_UWP
+    size = GetFinalPathNameByHandleW(handle, wide_file, 2048, FILE_NAME_NORMALIZED);
+    if (!size || size >= 2048 || _wcsnicmp(wide_root, wide_file, length)) goto done;
+#else
     size = GetFinalPathNameByHandleA(handle, canonical_file, sizeof(canonical_file), FILE_NAME_NORMALIZED);
     if (!size || size >= sizeof(canonical_file) || _strnicmp(canonical_root,canonical_file,length)) goto done;
+#endif
     size = (DWORD)bytes.QuadPart;
     if (ReadFile(handle,buffer,size,&got,NULL) && got == size) result = (int)size;
 #else

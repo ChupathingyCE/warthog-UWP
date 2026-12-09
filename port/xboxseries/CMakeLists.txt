@@ -42,6 +42,7 @@ set(HOST_SOURCES
   "${REPO_ROOT}/build/uwp/host/host_import_table.c"
   "${REPO_ROOT}/port/windows/src/win32_files.c"
   "${REPO_ROOT}/port/windows/src/win32_net.c"
+  "${REPO_ROOT}/port/linux/src/posix_mcc_preview.c"
   "${GENERATED}/host_gl.c" "${GENERATED}/host_posix.c")
 
 set(IMGUI "${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui")

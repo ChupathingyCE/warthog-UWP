@@ -55,21 +55,3 @@ int posix_discord_read(int handle, void *buffer, int length) {
     return -1;
 }
 void posix_discord_close(int handle) { (void)handle; }
-
-long long GUEST_ABI host_mcc_memory_reserve(unsigned int address, unsigned int size) {
-    (void)address;
-    (void)size;
-    return -38;
-}
-int GUEST_ABI host_mcc_memory_release(unsigned int address, unsigned int size) {
-    (void)address;
-    (void)size;
-    return -38;
-}
-int posix_mcc_preview_read(const char *root, const char *relative, void *buffer, posix_ulong capacity) {
-    (void)root;
-    (void)relative;
-    (void)buffer;
-    (void)capacity;
-    return 0;
-}

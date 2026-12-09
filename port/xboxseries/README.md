@@ -25,5 +25,9 @@ Existing internal installations are copied to `D:\DevelopmentFiles\Warthog` on s
 
 Xbox maps belong in `Warthog\maps`. Put Custom Edition `.map` files and their `bitmaps.map`, `sounds.map` and `loc.map` resource files in `Warthog\maps_ce`. Multiplayer map downloads also go into `maps_ce`. Existing maps in `custom_maps` remain readable.
 
+Halo CE MCC Workshop packages can be copied whole into `Warthog\maps_mcc\<item id>`. Keep each package's `maps`, metadata and `halo1/maps` directories intact. Campaign and multiplayer maps can be loaded from the game menus. Steam account linking and automatic Workshop downloads have not been validated on Xbox.
+
+`Warthog\maps_os` accepts OpenSauce maps that do not require the larger tag window or other unsupported OpenSauce extensions. Put their Custom Edition resource maps in `maps_ce`. The `maps_spv3` folder is created for SPV3 files, but SPV3 mode is not available in this 32-bit game guest yet. Internal and external installations use the same folder layout.
+
 No retail game data is included. Upstream licensing and third-party notices remain applicable.
 The APPX includes Warthog's GPL license, console SDK permission in the Warthog README, and the bundled dependencies' notices.
