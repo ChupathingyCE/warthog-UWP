@@ -156,6 +156,7 @@ void GUEST_ABI host_touch_read(int *state) { memset(state, 0, 7 * sizeof(*state)
 void GUEST_ABI host_touch_look_read(float *delta) { memset(delta, 0, 2 * sizeof(*delta)); }
 void GUEST_ABI host_touch_rumble(unsigned int low, unsigned int high) { (void)low; (void)high; }
 void GUEST_ABI host_touch_scene(int scene) { (void)scene; }
+int GUEST_ABI host_touch_overlay_open(void) { return 0; }
 void GUEST_ABI host_touch_bindings(const int *controls) { (void)controls; }
 
 struct guest_audio_spec { uint32_t format; int channels; int frequency; };

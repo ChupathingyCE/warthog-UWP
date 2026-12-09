@@ -211,6 +211,10 @@ extern "C" int posix_browser_device_key(const char *path, unsigned char *key, in
     return posix_browser_private_key(path, key, size);
 }
 
+extern "C" int posix_browser_ban_key(const char *path, unsigned char *key, int size) {
+    return posix_browser_private_key(path, key, size);
+}
+
 extern "C" void posix_browser_lock(void) {}
 
 extern "C" void posix_browser_unlock(void) {}

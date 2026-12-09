@@ -234,6 +234,8 @@ def generate_uwp_build(n: Writer, sln: Any) -> None:
             flags += f" -include {ANDROID_DIR}/include/halo_android_variadic_prototypes.h"
         objects.append(guest_object(source, flags))
     for source in sorted(Path(config["game_sources"]).glob("*.c")):
+        if source.name == "modern_lighting_scene.c":
+            continue
         objects.append(guest_object(source, game_cflags))
     for source in sorted(Path("server/src").glob("*.c")):
         objects.append(guest_object(source, game_cflags))
