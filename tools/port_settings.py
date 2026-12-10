@@ -167,7 +167,7 @@ SCREENS = {
                 # (out of the main list, so that its rows sit 24 apart as
                 # Controls Setup's: a row few change)
                 ("RESOLUTION SCALING:", "display.resolution_scaling", [("NATIVE", "native"), ("ORIGINAL", "original")],
-                 "Native draws at full resolution. Original draws at\n640x480 and scales it up.", "desktop"),
+                 "Native draws at full resolution. Original draws at\n640x480 and scales it up.", "desktop", "resolution_scaling_desktop"),
                 ("SHADOW RESOLUTION:", "display.shadow_resolution",
                  [("128", "128"), ("256", "256"), ("512", "512"), ("1024", "1024")],
                  "The detail of object shadows.",

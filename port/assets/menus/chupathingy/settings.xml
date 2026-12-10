@@ -13,8 +13,7 @@ ABOUT, is setup_entry.xml's. -->
 		<child widget="main_menu/settings_select/player_setup/player_profile_edit/header_profile_settings"/>
 		<child widget="chupathingy/settings/list"/>
 		<child widget="main_menu/settings_select/player_setup/player_profile_edit/profile_label" x="432" y="353"/>
-		<child widget="main_menu/blueline" x="64" y="364" platform="non_uwp"/>
-		<child widget="main_menu/blueline" x="64" y="286" platform="uwp"/>
+		<child widget="main_menu/blueline" x="64" y="364"/>
 		<child widget="chupathingy/prompts/b" x="360" y="414"/>
 		<child widget="chupathingy/prompts/cancel" x="382" y="414"/>
 		<child widget="chupathingy/prompts/a" x="490" y="414"/>
