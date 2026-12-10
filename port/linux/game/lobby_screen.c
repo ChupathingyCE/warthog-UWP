@@ -557,6 +557,15 @@ static boolean lobby_enabled(void)
 	return pc_menus_chupathingy() && config_boolean("display.lobby");
 }
 
+static boolean lobby_preview_enabled(void)
+{
+#ifdef HALO_XBOX_UWP
+	return config_boolean("display.lobby");
+#else
+	return lobby_enabled();
+#endif
+}
+
 /* the controllers joining multiplayer from here (player 1's too) */
 static short joining_count(void)
 {
@@ -2052,7 +2061,7 @@ void lobby_screen_update(boolean menu_open)
 	{
 		char const *preview = config_string("debug.lobby_preview");
 
-		if (preview && preview[0] && lobby_enabled())
+		if (preview && preview[0] && lobby_preview_enabled())
 		{
 			lobby.debug_done = TRUE;
 			lobby.debug = TRUE;
@@ -2066,7 +2075,7 @@ void lobby_screen_update(boolean menu_open)
 
 boolean lobby_screen_preview_open(struct browser_game const *game, struct network_invite_advertisement const *advertisement)
 {
-	if (!lobby_enabled() || lobby.covering)
+	if (!lobby_preview_enabled() || lobby.covering)
 		return FALSE;
 	memset(&lobby.preview_game, 0, sizeof(lobby.preview_game));
 	lobby.preview_listed = game != NULL;

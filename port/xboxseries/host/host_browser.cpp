@@ -24,6 +24,7 @@ static SRWLOCK download_lock = SRWLOCK_INIT;
 static HttpClient download_client = nullptr;
 static HttpResponseMessage download_response = nullptr;
 static IInputStream download_stream = nullptr;
+static constexpr const char *default_user_agent = "chupathingyce-browser";
 
 static int request(const char *url, const char *body, size_t length, const char *type, const char *agent,
                    const char *headers, char *response, int capacity, char *error, int error_capacity) {
@@ -36,7 +37,7 @@ static int request(const char *url, const char *body, size_t length, const char 
         HttpClient client;
         HttpRequestMessage message(body ? HttpMethod::Post() : HttpMethod::Get(),
                                    Windows::Foundation::Uri(to_hstring(url)));
-        message.Headers().TryAppendWithoutValidation(L"User-Agent", to_hstring(agent ? agent : "warthog-uwp"));
+        message.Headers().TryAppendWithoutValidation(L"User-Agent", to_hstring(agent ? agent : default_user_agent));
         if (body) {
             DataWriter writer;
             writer.WriteBytes(array_view<const uint8_t>(reinterpret_cast<const uint8_t *>(body),
@@ -121,7 +122,7 @@ extern "C" int posix_browser_download_open(const char *url, const char *agent, i
     try {
         HttpClient client;
         HttpRequestMessage message(HttpMethod::Get(), Windows::Foundation::Uri(to_hstring(url)));
-        message.Headers().TryAppendWithoutValidation(L"User-Agent", to_hstring(agent ? agent : "warthog-uwp"));
+        message.Headers().TryAppendWithoutValidation(L"User-Agent", to_hstring(agent ? agent : default_user_agent));
         auto operation = client.SendRequestAsync(message, HttpCompletionOption::ResponseHeadersRead);
         if (operation.wait_for(std::chrono::seconds(10)) != Windows::Foundation::AsyncStatus::Completed) {
             operation.Cancel();
